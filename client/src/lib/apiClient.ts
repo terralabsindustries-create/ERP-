@@ -607,6 +607,10 @@ class ApiClient {
   }
 
   /** Design charges per month of a year, from issued invoices and from quotations (kept apart). */
+  async getEmployeeDesignCharges(year: number, month?: number) {
+    return this.get('/reports/design-charges/employees', { year: String(year), ...(month ? { month: String(month) } : {}) });
+  }
+
   async getDesignChargeReport(year: number) {
     return this.get('/reports/design-charges', { year: String(year) });
   }

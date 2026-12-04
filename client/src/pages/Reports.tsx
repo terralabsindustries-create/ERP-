@@ -13,6 +13,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { CustomerReport } from "@/components/reports/CustomerReport";
+import { DesignChargeReport } from "@/components/reports/DesignChargeReport";
 import { VendorReport } from "@/components/reports/VendorReport";
 import { useAuth } from "@/contexts/AuthContext";
 import apiClient from "@/lib/apiClient";
@@ -272,7 +273,9 @@ export default function Reports() {
           <p>
             {activeReport === "monthly"
               ? "Monthly invoicing, GST and design charges"
-              : activeReport === "vendors"
+              : activeReport === "design"
+                ? "Design charge earned by each employee"
+                : activeReport === "vendors"
                 ? "Purchase bill totals and balances by vendor"
                 : "Invoice totals and balances by customer"}
           </p>
@@ -315,6 +318,7 @@ export default function Reports() {
         <TabsList className="h-11 w-full sm:w-auto">
           <TabsTrigger value="monthly" className="h-full flex-1 sm:flex-none">Monthly Report</TabsTrigger>
           <TabsTrigger value="customers" className="h-full flex-1 sm:flex-none">Customer Report</TabsTrigger>
+          <TabsTrigger value="design" className="h-full flex-1 sm:flex-none">Design Charge Report</TabsTrigger>
           {canSeeVendors && <TabsTrigger value="vendors" className="h-full flex-1 sm:flex-none">Vendor Report</TabsTrigger>}
         </TabsList>
         <TabsContent value="monthly" className="mt-5 space-y-5">
@@ -573,6 +577,9 @@ export default function Reports() {
         </TabsContent>
         <TabsContent value="customers" className="mt-5">
           <CustomerReport month={selectedMonth} onMonthChange={setSelectedMonth} canExport={canExport} />
+        </TabsContent>
+        <TabsContent value="design" className="mt-5">
+          <DesignChargeReport month={selectedMonth} onMonthChange={setSelectedMonth} canExport={canExport} />
         </TabsContent>
         {canSeeVendors && (
           <TabsContent value="vendors" className="mt-5">

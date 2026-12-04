@@ -4,6 +4,9 @@ const { query, body, validationResult } = require('express-validator');
 const Invoice = require('../models/Invoice');
 const Quotation = require('../models/Quotation');
 const PurchaseBill = require('../models/PurchaseBill');
+const Employee = require('../models/Employee');
+const Job = require('../models/Job');
+const User = require('../models/User');
 const ActivityLog = require('../models/ActivityLog');
 const { protect } = require('../middleware/auth');
 const { requirePermission, userCan } = require('../middleware/requirePermission');
@@ -533,6 +536,60 @@ router.get('/design-charges', protect, requirePermission('Reports'), [
   } catch (error) {
     console.error('Design charge report error:', error);
     res.status(500).json({ status: 'error', message: 'Server error while building the design charge report' });
+  }
+});
+
+// @route   GET /api/reports/design-charges/employees?year=YYYY[&month=MM]
+// @desc    Design charge (before GST) on each employee's non-cancelled jobs, a month or a whole year.
+//          An employee's jobs are those created by their linked login, the same rule payroll uses.
+// @access  Private (Reports)
+router.get('/design-charges/employees', protect, requirePermission('Reports'), [
+  query('year').optional().isInt({ min: 2000, max: 2100 }).withMessage('Year must look like 2026').toInt(),
+  query('month').optional().isInt({ min: 1, max: 12 }).withMessage('Month must be 1 to 12').toInt()
+], async (req, res) => {
+  try {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) return res.status(400).json({ status: 'error', message: errors.array()[0].msg });
+    const year = req.query.year || new Date().getFullYear();
+    const month = req.query.month || null;
+    const start = new Date(Date.UTC(year, month ? month - 1 : 0, 1));
+    const end = new Date(Date.UTC(month ? year : year + 1, month ? month : 0, 1));
+
+    const scope = req.user.dataScope ? { dataScope: req.user.dataScope } : { userId: req.user._id };
+    const [employees, rows] = await Promise.all([
+      Employee.find({ ...scope, status: { $in: ['active', 'on-leave'] } }).select('name employeeCode designation linkedUserId').lean(),
+      Job.aggregate([
+        { $match: { ...scope, status: { $ne: 'cancelled' }, 'designCharge.amount': { $gt: 0 }, createdAt: { $gte: start, $lt: end } } },
+        { $group: { _id: '$createdBy', amount: { $sum: '$designCharge.amount' }, jobs: { $sum: 1 } } }
+      ])
+    ]);
+    const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+    const byLogin = new Map(rows.map((r) => [String(r._id), r]));
+    const linked = new Set();
+    const list = employees.map((e) => {
+      const r = e.linkedUserId ? byLogin.get(String(e.linkedUserId)) : null;
+      if (e.linkedUserId) linked.add(String(e.linkedUserId));
+      return { employeeId: e._id, name: e.name, employeeCode: e.employeeCode || '', designation: e.designation || '', hasLogin: !!e.linkedUserId, jobs: r ? r.jobs : 0, amount: r ? round2(r.amount) : 0 };
+    });
+    // Design charges raised by logins that are not linked to any employee.
+    const orphanRows = rows.filter((r) => !linked.has(String(r._id)));
+    const users = orphanRows.length ? await User.find({ _id: { $in: orphanRows.map((r) => r._id) } }).select('name').lean() : [];
+    const names = new Map(users.map((u) => [String(u._id), u.name]));
+    orphanRows.forEach((r) => list.push({ employeeId: null, name: names.get(String(r._id)) || 'Unknown login', employeeCode: '', designation: 'Login not linked to an employee', hasLogin: true, jobs: r.jobs, amount: round2(r.amount) }));
+    list.sort((a, b) => b.amount - a.amount || a.name.localeCompare(b.name));
+    res.status(200).json({
+      status: 'success',
+      data: {
+        year,
+        month,
+        employees: list,
+        totals: { jobs: list.reduce((t, e) => t + e.jobs, 0), amount: round2(list.reduce((t, e) => t + e.amount, 0)) },
+        source: 'Design charge before GST on jobs that are not cancelled, by the date the job was created and the employee whose login created it.'
+      }
+    });
+  } catch (error) {
+    console.error('Employee design charge report error:', error);
+    res.status(500).json({ status: 'error', message: 'Server error while building the employee design charge report' });
   }
 });
 
