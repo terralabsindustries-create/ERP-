@@ -20,7 +20,7 @@ import apiClient from "@/lib/apiClient";
 import { compactSettingsImage } from "@/lib/compactSettingsImage";
 import { useToast } from "@/hooks/use-toast";
 import { DeleteAccountCard } from "@/components/settings/DeleteAccountCard";
-import { DocumentNumberingCard } from "@/components/settings/DocumentNumberingCard";
+import { BillingPolicyCard, DocumentNumberingCard } from "@/components/settings/DocumentNumberingCard";
 import { useAuth } from "@/contexts/AuthContext";
 
 const Settings = () => {
@@ -610,6 +610,7 @@ const Settings = () => {
           </Card>
 
           <DocumentNumberingCard canEdit={hasPermission("Settings: Edit")} />
+          <BillingPolicyCard canEdit={hasPermission("Settings: Edit")} />
 
           <DeleteAccountCard />
         </TabsContent>

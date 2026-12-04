@@ -142,3 +142,10 @@ export const formatINR = (amount: number, opts: { compact?: boolean } = {}) => {
   const paise = Math.round(n * 100) % 100 !== 0;
   return `₹${n.toLocaleString("en-IN", { minimumFractionDigits: paise ? 2 : 0, maximumFractionDigits: 2 })}`;
 };
+
+/** True when moving from `from` to `to` enters Proof Approved (or later) from before it: the proof gate applies. */
+export function crossesProofGate(from: string, to: string): boolean {
+  const order = ["inquiry", "quotation_sent", "quotation_approved", "design_in_progress", "design_approved", "production_ready", "ready_for_print", "quality_check", "completed", "delivered"];
+  const gate = order.indexOf("design_approved");
+  return order.indexOf(to) >= gate && order.indexOf(from) < gate && order.indexOf(from) >= 0;
+}

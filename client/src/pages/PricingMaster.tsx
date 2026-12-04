@@ -169,7 +169,7 @@ export default function PricingMaster() {
 
   return (
     <PageShell>
-      <PageHeader title="Pricing Master" description="Items with quantity-based rates, GST settings and customer-specific prices." actions={canEdit && <Button onClick={() => open()}><Plus className="h-4 w-4" /> New item</Button>} />
+      <PageHeader title="Pricing Master" description="Used by Quotations and Invoices. Items with quantity-based rates, GST settings and customer-specific prices. Sales Orders price from Product Rates; an order built from a quotation keeps the quoted rate." actions={canEdit && <Button onClick={() => open()}><Plus className="h-4 w-4" /> New item</Button>} />
       <DataCard>
         <Toolbar>
           <SearchField value={search} onChange={setSearch} placeholder="Search item, media, size or HSN" />

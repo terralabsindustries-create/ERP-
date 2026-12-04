@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { AlertTriangle, CheckCircle2, Download, FileSpreadsheet } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Download, FileSpreadsheet, FileText } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -101,9 +101,9 @@ export default function GstReports() {
     return map[section] || [];
   }, [r, section]);
 
-  const download = async (format: "xlsx" | "csv") => {
+  const download = async (format: "xlsx" | "csv" | "pdf") => {
     try {
-      await apiClient.downloadExport(`/gst-reports/export?${qs}&format=${format}${format === "csv" ? `&section=${section}` : ""}`, `GST_${format === "csv" ? section : "report"}.${format}`);
+      await apiClient.downloadExport(`/gst-reports/export?${qs}&format=${format}${format === "csv" ? `&section=${section}` : ""}`, `GST_${format === "csv" ? section : format === "pdf" ? "statement" : "report"}.${format}`);
     } catch (error) {
       toast({ title: "Export failed", description: error instanceof Error ? error.message : undefined, variant: "destructive" });
     }
@@ -128,6 +128,7 @@ export default function GstReports() {
         actions={
           <>
             <Button variant="outline" onClick={() => download("csv")} disabled={!r}><Download />CSV ({TABS.find((t) => t.value === section)?.label})</Button>
+            <Button variant="outline" onClick={() => download("pdf")} disabled={!r}><FileText />PDF statement</Button>
             <Button onClick={() => download("xlsx")} disabled={!r}><FileSpreadsheet />Excel workbook</Button>
           </>
         }

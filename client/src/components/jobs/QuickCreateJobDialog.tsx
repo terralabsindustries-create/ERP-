@@ -7,6 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { useToast } from "@/hooks/use-toast";
 import apiClient from "@/lib/apiClient";
 import { CustomerSearch, customerIdOf, type CustomerOption } from "@/components/customers/CustomerSearch";
+import { moveFocusOnEnter } from "@/lib/formKeys";
 
 interface QuickCreateJobDialogProps {
   open: boolean;
@@ -90,7 +91,7 @@ export function QuickCreateJobDialog({ open, onOpenChange, onJobCreated }: Quick
           </DialogDescription>
         </DialogHeader>
 
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form onSubmit={handleSubmit} onKeyDown={moveFocusOnEnter} className="space-y-4">
           <div className="space-y-2">
             <Label htmlFor="job-title">Job Title *</Label>
             <Input

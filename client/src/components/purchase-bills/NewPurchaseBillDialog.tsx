@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { MAX_SUGGESTIONS, SuggestionPopover } from "@/components/ui/suggestion-popover";
+import { matchItems, SuggestionPopover } from "@/components/ui/suggestion-popover";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
@@ -305,9 +305,7 @@ export function NewPurchaseBillDialog({ open, onOpenChange, onSaved, bill, defau
                           // Suggestions only once something is typed, and only when it matches.
                           items={
                             it.description
-                              ? inventoryItems
-                                  .filter((inv) => inv.name?.toLowerCase().includes(it.description.toLowerCase()))
-                                  .slice(0, MAX_SUGGESTIONS)
+                              ? matchItems(inventoryItems, it.description, (inv) => inv.name || "")
                               : []
                           }
                           getKey={(invItem) => invItem._id || invItem.id || invItem.name}

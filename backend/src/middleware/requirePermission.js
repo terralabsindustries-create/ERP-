@@ -30,7 +30,7 @@ const moduleOf = (permission) => {
 */
 const EXPLICIT_ONLY_ACTIONS = new Set([
   'Delete', 'Delete User', 'Create Login', 'Edit Permissions', 'Correct Balance',
-  'Credit & Debit Notes', 'Process Payroll', 'Adjust Stock'
+  'Credit & Debit Notes', 'Process Payroll', 'Adjust Stock', 'Proof Exemption', 'Release Unpaid'
 ]);
 const isExplicitOnly = (permission) => EXPLICIT_ONLY_ACTIONS.has(permission.slice(permission.indexOf(': ') + 2));
 

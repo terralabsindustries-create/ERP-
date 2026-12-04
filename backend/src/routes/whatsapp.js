@@ -159,7 +159,11 @@ router.post('/webhook', async (req, res) => {
 
         // Delivery/read/failed status callbacks for messages we sent
         for (const status of value.statuses || []) {
-          await applyWhatsAppStatusUpdate(status);
+          // A "job ready" notice (Job.readyNotices) or a payment reminder.
+          const matchedJob = await require('../services/jobReadyWhatsApp')
+            .applyStatusToJob(require('../models/Job'), status)
+            .catch((error) => { console.error('Failed to apply WhatsApp status to a job notice:', error); return false; });
+          if (!matchedJob) await applyWhatsAppStatusUpdate(status);
         }
 
         // Inbound messages from customers replying — not yet acted on beyond logging
@@ -303,6 +307,63 @@ router.post('/settings', protect, [
     });
   } catch (error) {
     console.error('WhatsApp setup error:', error);
+    res.status(500).json({ status: 'error', message: 'Server error' });
+  }
+});
+
+// @route   GET /api/whatsapp/settings/job-ready-template
+// @desc    The approved template "your job is ready" notices use (null = free text,
+//          which Meta delivers only within 24 hours of the customer's last message)
+// @access  WhatsApp / Payment Reminders view
+router.get('/settings/job-ready-template', protect, async (req, res) => {
+  try {
+    const ready = require('../services/jobReadyWhatsApp');
+    const settings = await businessSettings(req.user);
+    res.status(200).json({
+      status: 'success',
+      data: { template: ready.templateConfig(settings), starterName: ready.STARTER.name, contextKeys: ready.CONTEXT_KEYS }
+    });
+  } catch (error) {
+    console.error('Get job-ready template error:', error);
+    res.status(500).json({ status: 'error', message: 'Server error' });
+  }
+});
+
+// @route   POST /api/whatsapp/settings/job-ready-template
+//          { metaTemplateName, metaTemplateLanguage?, templateVariableMapping? }
+// @desc    Choose the template for job-ready notices. It must exist on the
+//          connected account, be APPROVED by Meta and have every variable
+//          mapped. An empty name goes back to free text.
+// @access  "Settings: Edit" (app.js rule for POST /settings*)
+router.post('/settings/job-ready-template', protect, [
+  body('metaTemplateName').optional({ nullable: true }).isString().trim().isLength({ max: 512 }),
+  body('metaTemplateLanguage').optional({ values: 'falsy' }).isString().trim().isLength({ max: 15 }),
+  body('templateVariableMapping').optional({ nullable: true }).isObject()
+], validate, async (req, res) => {
+  try {
+    const ready = require('../services/jobReadyWhatsApp');
+    const ownerId = await settingsOwnerId(req.user);
+    const name = String(req.body.metaTemplateName || '').trim();
+    if (!name) {
+      await Settings.updateOne({ userId: ownerId }, { $unset: { jobReadyNotification: '' } });
+      return res.status(200).json({ status: 'success', message: 'Job-ready notices will go as free text (24-hour window only).', data: { template: null } });
+    }
+    const settings = await Settings.findOne({ userId: ownerId });
+    const language = req.body.metaTemplateLanguage || 'en_US';
+    const check = await ready.checkTemplateChoice({ name, language, mapping: req.body.templateVariableMapping }, settings?.whatsappIntegration);
+    if (!check.ok) return res.status(check.status).json({ status: 'error', message: check.message });
+    await Settings.updateOne(
+      { userId: ownerId },
+      { $set: { jobReadyNotification: { metaTemplateName: name, metaTemplateLanguage: language, templateVariableMapping: check.mapping } } },
+      { upsert: true }
+    );
+    res.status(200).json({
+      status: 'success',
+      message: `Job-ready notices will use the approved template "${name}".`,
+      data: { template: { name, language, mapping: check.mapping } }
+    });
+  } catch (error) {
+    console.error('Save job-ready template error:', error);
     res.status(500).json({ status: 'error', message: 'Server error' });
   }
 });

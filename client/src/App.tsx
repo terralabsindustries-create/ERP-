@@ -30,13 +30,15 @@ const Reports = lazy(() => import("./pages/Reports"));
 const GstReports = lazy(() => import("./pages/GstReports"));
 const RecurringInvoices = lazy(() => import("./pages/RecurringInvoices"));
 const TallyExport = lazy(() => import("./pages/TallyExport"));
+const GstinAudit = lazy(() => import("./pages/GstinAudit"));
+const AccountReconciliation = lazy(() => import("./pages/AccountReconciliation"));
 const WhatsApp = lazy(() => import("./pages/WhatsApp"));
 const WalkInJobs = lazy(() => import("./pages/WalkInJobs"));
 const Delivery = lazy(() => import("./pages/Delivery"));
 const DesignerTimer = lazy(() => import("./pages/DesignerTimer"));
 const HsnCodes = lazy(() => import("./pages/HsnCodes"));
+const HsnDefaults = lazy(() => import("./pages/HsnDefaults"));
 const SacCodes = lazy(() => import("./pages/SacCodes"));
-const PricingMaster = lazy(() => import("./pages/PricingMaster"));
 const Discounts = lazy(() => import("./pages/Discounts"));
 const SalesOrders = lazy(() => import("./pages/SalesOrders"));
 const ProductRates = lazy(() => import("./pages/ProductRates"));
@@ -44,6 +46,8 @@ const EmergencyOrders = lazy(() => import("./pages/EmergencyOrders"));
 const Costs = lazy(() => import("./pages/Costs"));
 const Payments = lazy(() => import("./pages/Payments"));
 const PaymentCollections = lazy(() => import("./pages/PaymentCollections"));
+const BillReview = lazy(() => import("./pages/BillReview"));
+const CollectionVerification = lazy(() => import("./pages/CollectionVerification"));
 const Portal = lazy(() => import("./pages/Portal"));
 const Subscription = lazy(() => import("@/pages/Subscription"));
 const Settings = lazy(() => import("./pages/Settings"));
@@ -137,9 +141,9 @@ const App = () => (
                         <Route path="/production" element={<PermissionRoute permission="Jobs"><ProductionBoard /></PermissionRoute>} />
                         <Route path="/estimator" element={<PermissionRoute permission="Quotations"><PrintEstimator /></PermissionRoute>} />
                         <Route path="/quotations" element={<PermissionRoute permission="Quotations"><Quotations /></PermissionRoute>} />
-                        <Route path="/pricing" element={<PermissionRoute permission="Pricing Master"><PricingMaster /></PermissionRoute>} />
+                        <Route path="/pricing" element={<Navigate to="/product-rates" replace />} />
                         <Route path="/sales-orders" element={<PermissionRoute permission="Sales Orders"><SalesOrders /></PermissionRoute>} />
-                        <Route path="/product-rates" element={<PermissionRoute permission="Product Rates"><ProductRates /></PermissionRoute>} />
+                        <Route path="/product-rates" element={<PermissionRoute permission={["Product Rates", "Pricing Master"]}><ProductRates /></PermissionRoute>} />
                         <Route path="/discounts" element={<PermissionRoute permission="Discounts"><Discounts /></PermissionRoute>} />
                         <Route path="/invoices" element={<PermissionRoute permission="Invoicing"><Invoices /></PermissionRoute>} />
                         <Route path="/recurring-invoices" element={<PermissionRoute permission="Invoicing"><RecurringInvoices /></PermissionRoute>} />
@@ -163,14 +167,19 @@ const App = () => (
                         <Route path="/delivery" element={<PermissionRoute permission="Delivery"><Delivery /></PermissionRoute>} />
                         <Route path="/emergency-orders" element={<PermissionRoute permission="Emergency Orders"><EmergencyOrders /></PermissionRoute>} />
                         <Route path="/designer-timer" element={<PermissionRoute permission="Designer Timer"><DesignerTimer /></PermissionRoute>} />
+                        <Route path="/hsn-defaults" element={<PermissionRoute permission="HSN Codes"><HsnDefaults /></PermissionRoute>} />
                         <Route path="/hsn-codes" element={<PermissionRoute permission="HSN Codes"><HsnCodes /></PermissionRoute>} />
                         <Route path="/sac-codes" element={<PermissionRoute permission="SAC Codes"><SacCodes /></PermissionRoute>} />
                         <Route path="/costs" element={<PermissionRoute permission="Cost & Profit"><Costs /></PermissionRoute>} />
                         <Route path="/payments" element={<PermissionRoute permission="Payments"><Payments /></PermissionRoute>} />
                         <Route path="/payment-collections" element={<PermissionRoute permission="Accounts"><PaymentCollections /></PermissionRoute>} />
+                        <Route path="/collection-verification" element={<PermissionRoute permission="Accounts"><CollectionVerification /></PermissionRoute>} />
+                        <Route path="/bill-review" element={<PermissionRoute permission="Invoicing: Approve"><BillReview /></PermissionRoute>} />
                         {/* General Ledger merged into Accounts — redirect old links */}
                         <Route path="/general-ledger" element={<Navigate to="/accounts" replace />} />
                         <Route path="/accounts" element={<PermissionRoute permission="Accounts"><Accounts /></PermissionRoute>} />
+                        <Route path="/gstin-audit" element={<PermissionRoute permission="Customers"><GstinAudit /></PermissionRoute>} />
+                        <Route path="/account-reconciliation" element={<PermissionRoute permission="Reconciliation"><AccountReconciliation /></PermissionRoute>} />
                         <Route path="/tally" element={<PermissionRoute permission="Accounts"><TallyExport /></PermissionRoute>} />
                         <Route path="/portal" element={<PermissionRoute permission="Customer Portal"><Portal /></PermissionRoute>} />
                         <Route path="/employees" element={<PermissionRoute permission="Human Resources"><Employees /></PermissionRoute>} />

@@ -146,3 +146,18 @@ test('templates stay inside the business', async () => {
   const foreign = await api(other.tokens.admin).post('/api/recurring-invoices', { name: 'Steal', customerId: cust._id, items: [line], frequency: 'monthly', startDate: new Date() });
   expect(foreign.status).toBe(404);
 });
+
+describe('item suggestions for the line search', () => {
+  test('past invoice lines, Paper & Stock and tenant isolation', async () => {
+    const inv = await make.invoice(org.admin, cust, { lines: [{ amount: 5000, rate: 18 }] });
+    await require('../src/models/Invoice').updateOne({ _id: inv._id }, { $set: { 'items.0.itemName': 'Quarterly Design Retainer', 'items.0.hsnCode': '998391', 'items.0.quantity': 3 } });
+    await make.stockItem(org.admin, { name: 'Art Paper 130gsm', sellingPrice: 520, hsnCode: '4810', gstRate: 12 });
+    const r = await api(org.tokens.admin).get(`/api/recurring-invoices/item-suggestions?q=art&customerId=${cust._id}`);
+    expect(r.status).toBe(200);
+    expect(r.body.data.items.find((i) => i.name === 'Art Paper 130gsm')).toMatchObject({ source: 'paper & stock', hsnCode: '4810', unitPrice: 520, gstRate: 12, unit: 'reams' });
+    const past = await api(org.tokens.admin).get(`/api/recurring-invoices/item-suggestions?q=retainer&customerId=${cust._id}`);
+    expect(past.body.data.items[0]).toMatchObject({ source: 'past invoice', hsnCode: '998391', unitPrice: 5000, gstRate: 18, quantity: 3 });
+    const none = await api(other.tokens.admin).get('/api/recurring-invoices/item-suggestions?q=art');
+    expect(none.body.data.items.find((i) => i.name === 'Art Paper 130gsm')).toBeUndefined();
+  });
+});

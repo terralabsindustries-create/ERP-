@@ -17,6 +17,8 @@ export interface PaymentAccount {
   walletId?: string;
   openingBalance: number;
   openingDate: string;
+  allowOverdraft?: boolean;
+  overdraftLimit?: number | null;
   isActive: boolean;
   notes?: string;
   /** Current balance from the ledger; present for Accounts logins only. */
@@ -34,6 +36,8 @@ export interface PaymentAccountInput {
   walletId?: string;
   openingBalance?: number;
   openingDate?: string;
+  allowOverdraft?: boolean;
+  overdraftLimit?: number | string | null;
   isActive?: boolean;
   notes?: string;
 }
@@ -103,7 +107,7 @@ export interface CollectionRow {
   amount: number;
   method: string | null;
   account: { _id: string; nickname: string; kind: PaymentAccountKind; kindLabel: string } | null;
-  payment: { _id: string; paymentId: string; customerName: string; invoices: string[]; reference: string; collectedByName: string } | null;
+  payment: { _id: string; paymentId: string; receiptNumber?: string; customerName: string; invoices: string[]; reference: string; collectedByName: string } | null;
 }
 export interface CollectionList {
   from: string;

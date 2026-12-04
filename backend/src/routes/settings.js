@@ -179,7 +179,9 @@ router.put('/business', protect, [
   body('currency').isIn(['INR', 'USD', 'EUR', 'GBP']).withMessage('Invalid currency'),
   body('timezone').notEmpty().withMessage('Timezone is required'),
   body('dateFormat').isIn(['DD/MM/YYYY', 'MM/DD/YYYY', 'YYYY-MM-DD']).withMessage('Invalid date format'),
-  body('timeFormat').isIn(['12', '24']).withMessage('Invalid time format')
+  body('timeFormat').isIn(['12', '24']).withMessage('Invalid time format'),
+  body('invoiceRoundOff').optional().isBoolean().withMessage('Round-off must be on or off'),
+  body('defaultPaymentTermsDays').optional({ values: 'falsy' }).isInt({ min: 0, max: 365 }).withMessage('Default payment terms must be 0 to 365 days')
 ], validate, async (req, res) => {
   try {
     const {
@@ -211,6 +213,8 @@ router.put('/business', protect, [
       jobNumberFormat,
       defaultJobPriority
     };
+    if (req.body.invoiceRoundOff !== undefined) updateData['invoiceRoundOff.enabled'] = req.body.invoiceRoundOff === true || req.body.invoiceRoundOff === 'true';
+    if (req.body.defaultPaymentTermsDays !== undefined && req.body.defaultPaymentTermsDays !== '') updateData.defaultPaymentTermsDays = Number(req.body.defaultPaymentTermsDays);
 
     const settings = await Settings.updateSettings(await settingsOwnerId(req.user), updateData);
 

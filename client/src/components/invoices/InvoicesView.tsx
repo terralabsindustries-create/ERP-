@@ -14,11 +14,12 @@ import { GstComplianceDialog } from "@/components/invoices/GstComplianceDialog";
 import { InvoicePaymentDialog, type RecordedPaymentReceipt } from "@/components/invoices/InvoicePaymentDialog";
 import { InvoicePaymentReconciliation, type InvoicePaymentBreakdown } from "@/components/invoices/InvoicePaymentReconciliation";
 import { DocumentSavedDialog } from "@/components/documents/DocumentSavedDialog";
+import { APPROVAL_META, approvalOf, useCanApprove } from "@/components/invoices/InvoiceApprovalPanel";
 import { BulkSendInvoicesDialog } from "@/components/invoices/BulkSendInvoicesDialog";
 import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
 import { useDebounced } from "@/hooks/useDebounced";
-import apiClient from "@/lib/apiClient";
+import apiClient, { type InvoiceApproval } from "@/lib/apiClient";
 import { preparePrintingWhenIdle, printOutcomeMessage, printPdf, saveFile } from "@/lib/printPdf";
 import { bulkInvoicePdf } from "@/lib/bulkPdf";
 import { dueLabel, fmtDate, formatINR } from "@/lib/format";
@@ -44,6 +45,8 @@ export interface InvoiceRow {
   deliveryStatus?: "delivered" | "part_delivered" | "in_transit" | "scheduled" | "failed" | "ready" | "not_delivered" | "collected" | "untracked";
   deliveryEvidence?: string;
   deliverySource?: "job" | "counter" | "invoice";
+  /** Printing-team review (absent = before the review step = approved). */
+  approval?: InvoiceApproval | null;
   createdAt: string;
 }
 
@@ -57,7 +60,7 @@ interface PendingJob {
   createdAt: string;
 }
 
-type View = "all" | "unpaid" | "overdue" | "paid" | "draft" | "cancelled" | "to_invoice";
+type View = "all" | "unpaid" | "overdue" | "paid" | "draft" | "cancelled" | "to_invoice" | "pending_approval" | "rejected";
 const PAGE_SIZE = 25;
 
 interface ViewStats extends InvoicePaymentBreakdown {
@@ -120,7 +123,7 @@ export function InvoicesView() {
   // ?view=overdue (e.g. from the dashboard) opens that view.
   const [view, setView] = useState<View>(() => {
     const v = params.get("view");
-    return v === "unpaid" || v === "overdue" || v === "paid" || v === "draft" || v === "cancelled" || v === "to_invoice" ? v : "all";
+    return v === "unpaid" || v === "overdue" || v === "paid" || v === "draft" || v === "cancelled" || v === "to_invoice" || v === "pending_approval" || v === "rejected" ? v : "all";
   });
   const [page, setPage] = useState(1);
   const [createOpen, setCreateOpen] = useState(false);
@@ -171,12 +174,17 @@ export function InvoicesView() {
   const canWhatsApp = hasPermission("WhatsApp: Send Messages");
   const canUpdateDelivery = hasPermission("Delivery: Update Status");
   const canSelectRows = canCreate || canPdf || canEmail || canWhatsApp;
+  // Until the printing team approves a bill only reviewers print or download
+  // it, and nobody sends it or takes a payment on it (the server checks too).
+  const canApprove = useCanApprove();
+  const approved = (i: InvoiceRow) => approvalOf(i) === "approved";
+  const pdfAllowed = (i: InvoiceRow) => canPdf && (approved(i) || canApprove);
 
   const printSelected = async () => {
     if (!selectedRows.length || bulkBusy) return;
     setBulkBusy(true);
     try {
-      const note = printOutcomeMessage(await printPdf(() => bulkInvoicePdf(selectedRows)), `${selectedRows.length} invoices`);
+      const note = printOutcomeMessage(await printPdf(() => bulkInvoicePdf(selectedRows.filter(pdfAllowed))), `${selectedRows.filter(pdfAllowed).length} invoices`);
       if (note) toast(note);
     } catch (error) {
       toast({ title: "Could not print selected invoices", description: error instanceof Error ? error.message : undefined, variant: "destructive" });
@@ -189,7 +197,7 @@ export function InvoicesView() {
     if (!selectedRows.length || bulkBusy) return;
     setBulkBusy(true);
     try {
-      saveFile(await bulkInvoicePdf(selectedRows));
+      saveFile(await bulkInvoicePdf(selectedRows.filter(pdfAllowed)));
     } catch (error) {
       toast({ title: "Could not download selected invoices", description: error instanceof Error ? error.message : undefined, variant: "destructive" });
     } finally {
@@ -412,9 +420,15 @@ export function InvoicesView() {
       header: "Status",
       cell: (i) => {
         const st = invoiceState(i);
-        return <StatusPill tone={st.tone}>{st.label}</StatusPill>;
+        const ap = approvalOf(i);
+        return (
+          <div className="flex flex-col items-start gap-1">
+            <StatusPill tone={st.tone}>{st.label}</StatusPill>
+            {ap !== "approved" && i.status !== "cancelled" && <StatusPill tone={APPROVAL_META[ap].tone}>{APPROVAL_META[ap].label}</StatusPill>}
+          </div>
+        );
       },
-      className: "w-[110px]"
+      className: "w-[130px]"
     }
   ];
 
@@ -470,6 +484,8 @@ export function InvoicesView() {
             { value: "overdue", label: "Overdue", count: s?.overdue, tone: "danger" },
             { value: "paid", label: "Paid", count: s?.paid },
             { value: "draft", label: "Drafts", count: s?.draft },
+            { value: "pending_approval", label: "Awaiting approval", tone: "warning" as const },
+            { value: "rejected", label: "Rejected", tone: "danger" as const },
             ...(canCreate ? [{ value: "to_invoice" as const, label: "To invoice", count: pendingTotal, tone: "warning" as const }] : []),
             { value: "cancelled", label: "Cancelled", count: s?.cancelled }
           ]}
@@ -515,6 +531,7 @@ export function InvoicesView() {
             selectable={canSelectRows}
             selected={selected}
             onSelectedChange={setSelected}
+            selectLabel={(i) => `Select invoice ${i.invoiceNumber}`}
             columns={columns}
             rows={rows}
             rowKey={(i) => i._id}
@@ -534,14 +551,14 @@ export function InvoicesView() {
                 label: balanceOf(i) > 0 && canPay ? "Record payment" : "Correct balance",
                 icon: IndianRupee,
                 onClick: () => setPaying(i),
-                hidden: ["draft", "cancelled"].includes(i.status) || !((canPay && balanceOf(i) > 0) || canCorrect)
+                hidden: ["draft", "cancelled"].includes(i.status) || !((canPay && balanceOf(i) > 0 && approved(i)) || canCorrect)
               },
               { label: "Mark delivered", icon: Truck, onClick: () => recordStandaloneDelivery(i, "delivered"), hidden: view !== "unpaid" || !canUpdateDelivery || i.deliverySource !== "invoice" || i.deliveryStatus === "delivered" },
               { label: "Mark not delivered", icon: Truck, onClick: () => recordStandaloneDelivery(i, "not_delivered"), hidden: view !== "unpaid" || !canUpdateDelivery || i.deliverySource !== "invoice" || i.deliveryStatus === "not_delivered" },
-              { label: "Print", icon: Printer, onClick: () => print(i), hidden: !canPdf, separated: true },
-              { label: "Download PDF", icon: Download, onClick: () => download(i), hidden: !canPdf },
-              { label: "Send by email", icon: Mail, onClick: () => send(i, "email"), hidden: !canEmail },
-              { label: "Send on WhatsApp", icon: MessageSquare, onClick: () => send(i, "whatsapp"), hidden: !canWhatsApp },
+              { label: "Print", icon: Printer, onClick: () => print(i), hidden: !pdfAllowed(i), separated: true },
+              { label: "Download PDF", icon: Download, onClick: () => download(i), hidden: !pdfAllowed(i) },
+              { label: "Send by email", icon: Mail, onClick: () => send(i, "email"), hidden: !canEmail || !approved(i) },
+              { label: "Send on WhatsApp", icon: MessageSquare, onClick: () => send(i, "whatsapp"), hidden: !canWhatsApp || !approved(i) },
               { label: "Delete draft", icon: Trash2, destructive: true, separated: true, onClick: () => setDeleting(i), hidden: !canDelete || i.status !== "draft" }
             ]}
             actionsLabel={(i) => `Actions for ${i.invoiceNumber}`}
@@ -641,13 +658,13 @@ export function InvoicesView() {
           onOpenChange={(open) => { if (!open) setReceipt(null); }}
           title="Payment recorded"
           details={[
-            { label: "Receipt no.", value: receipt.payment.paymentId, mono: true },
+            { label: "Receipt no.", value: (receipt.payment.receiptNumber || receipt.payment.paymentId), mono: true },
             { label: "Invoice", value: receipt.invoiceNumber, mono: true },
             { label: "Amount received", value: formatINR(receipt.payment.amount), strong: true }
           ]}
           documentKey={receipt.payment._id}
-          documentName={`Receipt ${receipt.payment.paymentId}`}
-          loadPdf={(signal) => apiClient.getPaymentReceiptPdfFile(receipt.payment._id, receipt.payment.paymentId, signal)}
+          documentName={`Receipt ${(receipt.payment.receiptNumber || receipt.payment.paymentId)}`}
+          loadPdf={(signal) => apiClient.getPaymentReceiptPdfFile(receipt.payment._id, (receipt.payment.receiptNumber || receipt.payment.paymentId), signal)}
         />
       )}
       <ConfirmDialog

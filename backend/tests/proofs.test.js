@@ -387,3 +387,70 @@ describe('isolation between businesses', () => {
   });
 });
 
+
+describe('proof approval gate on the job', () => {
+  const status = (token, id, body) => request(app).post(`/api/jobs/${id}/update-status`).set(auth(token)).send(body);
+  test('no approved status without an approved proof; approval, revision and exemption rules', async () => {
+    const Job = require('../src/models/Job');
+    const job = await make.job(a.admin, aCust, { title: 'Gate job', status: 'design_in_progress' });
+    // No proof at all.
+    let r = await status(a.tokens.admin, job._id, { status: 'design_approved' });
+    expect(r.status).toBe(409);
+    expect(r.body.code).toBe('PROOF_APPROVAL_REQUIRED');
+    // Flow-stage route is gated the same way.
+    r = await request(app).post(`/api/jobs/${job._id}/update-flow-stage`).set(auth(a.tokens.admin)).send({ stage: 'design_approved' });
+    expect(r.status).toBe(409);
+    // A draft/sent proof is not approval.
+    const f = await fileFor(a.admin);
+    const created = await asA('post', '/api/proofs').send({ jobId: job._id, title: 'Gate proof', specifications: { quantity: 10 }, files: [{ fileId: f._id }] });
+    expect(created.status).toBe(201);
+    const pid = created.body.data.proof._id;
+    expect((await status(a.tokens.admin, job._id, { status: 'design_approved' })).status).toBe(409);
+    // Approved proof opens the gate.
+    await asA('put', `/api/proofs/${pid}/send`).send({}).catch(() => null);
+    const ok = await asA('put', `/api/proofs/${pid}/approve`).send({ approvedByName: 'Customer', channel: 'whatsapp' });
+    expect(ok.status).toBe(200);
+    r = await status(a.tokens.admin, job._id, { status: 'design_approved' });
+    expect(r.status).toBe(200);
+    // Exemption: needs the permission and a reason (staff has neither).
+    const job2 = await make.job(a.admin, aCust, { title: 'Reprint', status: 'design_in_progress' });
+    r = await status(a.tokens.staff1, job2._id, { status: 'design_approved', skipProof: true, skipProofReason: 'Reprint of approved artwork' });
+    expect([403, 409]).toContain(r.status);
+    expect((await Job.findById(job2._id).lean()).status).toBe('design_in_progress');
+    r = await status(a.tokens.admin, job2._id, { status: 'design_approved', skipProof: true, skipProofReason: 'x' });
+    expect(r.status).toBe(400);
+    r = await status(a.tokens.admin, job2._id, { status: 'design_approved', skipProof: true, skipProofReason: 'Reprint of approved artwork' });
+    expect(r.status).toBe(200);
+    expect((await Job.findById(job2._id).lean()).proofExemption).toMatchObject({ active: true, reason: 'Reprint of approved artwork' });
+  });
+});
+
+describe('proof status and exemption record', () => {
+  test('proof-status shows the requirement; exemption shows who/when/why; unauthorised users cannot bypass', async () => {
+    const Job = require('../src/models/Job');
+    const job = await make.job(a.admin, aCust, { title: 'Status job', status: 'design_in_progress' });
+    const get = (token) => request(app).get(`/api/jobs/${job._id}/proof-status`).set(auth(token));
+    let r = await get(a.tokens.admin);
+    expect(r.status).toBe(200);
+    expect(r.body.data.proof).toMatchObject({ exists: false, approved: false });
+    expect(r.body.data.proof.reason).toMatch(/no proof/i);
+    expect(r.body.data.canExempt).toBe(true);
+    expect(r.body.data.gateApplies).toBe(true);
+    const gate = await request(app).post(`/api/jobs/${job._id}/update-status`).set(auth(a.tokens.admin)).send({ status: 'design_approved' });
+    expect(gate.body).toMatchObject({ code: 'PROOF_APPROVAL_REQUIRED' });
+    // Staff without the permission: refused, not exempted.
+    const bypass = await request(app).post(`/api/jobs/${job._id}/update-status`).set(auth(a.tokens.staff1)).send({ status: 'design_approved', skipProof: true, skipProofReason: 'Trying to skip' });
+    expect([403, 409]).toContain(bypass.status);
+    expect((await get(a.tokens.staff1)).body.data?.canExempt ?? false).toBe(false);
+    const ok = await request(app).post(`/api/jobs/${job._id}/update-status`).set(auth(a.tokens.admin)).send({ status: 'design_approved', skipProof: true, skipProofReason: 'Reprint of approved artwork' });
+    expect(ok.status).toBe(200);
+    r = await get(a.tokens.admin);
+    expect(r.body.data.exemption).toMatchObject({ reason: 'Reprint of approved artwork' });
+    expect(r.body.data.exemption.byName).toBeTruthy();
+    expect(r.body.data.exemption.at).toBeTruthy();
+    expect(r.body.data.gateApplies).toBe(false);
+    expect((await Job.findById(job._id).lean()).proofExemption.active).toBe(true);
+    // The other business cannot read it.
+    expect((await request(app).get(`/api/jobs/${job._id}/proof-status`).set(auth(b.tokens.admin))).status).toBe(404);
+  });
+});

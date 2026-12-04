@@ -61,7 +61,7 @@ export interface Column<T> {
   /** Extra classes for the header and cells, e.g. a width. */
   className?: string;
   /** Hide the column below this breakpoint. */
-  hideBelow?: "sm" | "md" | "lg" | "xl";
+  hideBelow?: "sm" | "md" | "lg" | "xl" | "2xl";
   /** Enables sorting by this column. */
   sortValue?: (row: T) => string | number | null | undefined;
 }
@@ -70,7 +70,8 @@ const HIDE: Record<NonNullable<Column<unknown>["hideBelow"]>, string> = {
   sm: "hidden sm:table-cell",
   md: "hidden md:table-cell",
   lg: "hidden lg:table-cell",
-  xl: "hidden xl:table-cell"
+  xl: "hidden xl:table-cell",
+  "2xl": "hidden 2xl:table-cell"
 };
 const ALIGN = { left: "text-left", right: "text-right", center: "text-center" };
 
@@ -110,6 +111,8 @@ interface DataTableProps<T> {
   selectable?: boolean;
   selected?: Set<string>;
   onSelectedChange?: (selected: Set<string>) => void;
+  /** Accessible name of a row's checkbox, e.g. (row) => `Select invoice ${row.invoiceNumber}`. */
+  selectLabel?: (row: T) => string;
 }
 
 /**
@@ -136,7 +139,8 @@ export function DataTable<T>({
   onSortChange,
   selectable,
   selected,
-  onSelectedChange
+  onSelectedChange,
+  selectLabel
 }: DataTableProps<T>) {
   const canSelect = !!(selectable && selected && onSelectedChange);
   const pageKeys = rows.map(rowKey);
@@ -154,7 +158,7 @@ export function DataTable<T>({
   const checkCell = (row: T) =>
     canSelect ? (
       <td className="w-10 px-3 py-2.5" onClick={(e) => e.stopPropagation()}>
-        <input type="checkbox" className="h-4 w-4 accent-primary" aria-label="Select row" checked={selected!.has(rowKey(row))} onChange={() => toggleRow(rowKey(row))} />
+        <input type="checkbox" className="h-4 w-4 accent-primary" aria-label={selectLabel ? selectLabel(row) : "Select row"} checked={selected!.has(rowKey(row))} onChange={() => toggleRow(rowKey(row))} />
       </td>
     ) : null;
   const [localSort, setLocalSort] = useState<{ id: string; dir: "asc" | "desc" } | null>(defaultSort || null);
@@ -217,7 +221,7 @@ export function DataTable<T>({
           {sorted.map((row) => (
             <li key={rowKey(row)} className="flex items-start gap-2">
               {canSelect && (
-                <input type="checkbox" className="ml-3 mt-4 h-4 w-4 accent-primary" aria-label="Select row" checked={selected!.has(rowKey(row))} onChange={() => toggleRow(rowKey(row))} />
+                <input type="checkbox" className="ml-3 mt-4 h-4 w-4 accent-primary" aria-label={selectLabel ? selectLabel(row) : "Select row"} checked={selected!.has(rowKey(row))} onChange={() => toggleRow(rowKey(row))} />
               )}
               <div
                 role={onRowClick ? "button" : undefined}

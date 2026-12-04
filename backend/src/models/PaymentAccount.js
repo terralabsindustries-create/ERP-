@@ -38,6 +38,9 @@ const paymentAccountSchema = new mongoose.Schema({
   // The balance on the opening date. Posted to the ledger as an opening
   // balance entry (openingEntryId), so every total includes it.
   openingBalance: { type: Number, default: 0 },
+  // Bank accounts only: may the balance go below zero (and how far). Cash and wallet accounts never can.
+  allowOverdraft: { type: Boolean, default: false },
+  overdraftLimit: { type: Number, min: 0, default: null },
   openingDate: { type: Date, required: true },
   openingEntryId: { type: mongoose.Schema.Types.ObjectId, ref: 'AccountTransaction' },
 

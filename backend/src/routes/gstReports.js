@@ -87,8 +87,19 @@ router.get('/export', async (req, res) => {
   try {
     const report = await load(req, res);
     if (!report) return;
-    const format = req.query.format === 'csv' ? 'csv' : 'xlsx';
+    const format = ['csv', 'pdf'].includes(req.query.format) ? req.query.format : 'xlsx';
     const safeLabel = report.period.label.replace(/[^\w-]+/g, '_');
+    if (format === 'pdf') {
+      // The same working papers as a printable statement (services/gstStatementPdf.js).
+      const { getCompanyInfo } = require('./invoices');
+      const info = await getCompanyInfo(req.user).catch(() => null);
+      const doc = require('../services/gstStatementPdf').gstStatementPdf(report, SECTIONS, info?.isConfigured ? info : null);
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `attachment; filename="GST_statement_${safeLabel}.pdf"`);
+      doc.pipe(res);
+      doc.end();
+      return;
+    }
     if (format === 'csv') {
       const sec = SECTIONS[req.query.section];
       if (!sec) return res.status(400).json({ status: 'error', message: `Choose a section: ${Object.keys(SECTIONS).join(', ')}` });

@@ -152,10 +152,10 @@ describe('order totals', () => {
     expect(t.total).toBe(1938);
     expect(t).toMatchObject({ advance: 500, balance: 1438, excess: 0, roundOff: 0 });
   });
-  test('inter-state is IGST; round-off to the rupee; excess when advance exceeds the total', () => {
+  test('inter-state is IGST; the total keeps the paisa (no rupee round-off); excess when advance exceeds the total', () => {
     const l = P.priceLine({ product: product(), line: { copies: 101 } }); // 1430.16
     const t = P.priceOrder({ lines: [l], isInterState: true, advance: 2000 });
-    expect(t).toMatchObject({ igst: 218.16, cgst: 0, sgst: 0, total: 1430, roundOff: -0.16, excess: 570, balance: 0 });
+    expect(t).toMatchObject({ igst: 218.16, cgst: 0, sgst: 0, total: 1430.16, roundOff: 0, excess: 569.84, balance: 0 });
   });
   test('unpriced lines contribute nothing', () => {
     const none = P.priceLine({ product: product({ rules: [] }), line: line() });

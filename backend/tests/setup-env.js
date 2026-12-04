@@ -1,5 +1,13 @@
 // Runs before each test file loads the app.
 process.env.NODE_ENV = 'test';
+// Safeguard: backend/.env points at the hosted database. Tests must never see it
+// (dotenv would otherwise load it for any code path that reads MONGODB_URI).
+const LOCAL = /^mongodb:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/;
+if (process.env.MONGODB_URI && !LOCAL.test(process.env.MONGODB_URI)) delete process.env.MONGODB_URI;
+if (process.env.MONGODB_TEST_URI && !LOCAL.test(process.env.MONGODB_TEST_URI)) {
+  throw new Error('MONGODB_TEST_URI must point at a MongoDB on this machine; tests drop their databases.');
+}
+process.env.MONGODB_URI = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/terralabs_jest_unused';
 process.env.JWT_SECRET = 'test-jwt-secret';
 process.env.BCRYPT_SALT_ROUNDS = '4';
 process.env.FRONTEND_URL = 'http://localhost:8080';

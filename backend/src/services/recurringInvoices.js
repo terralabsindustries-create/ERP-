@@ -147,7 +147,10 @@ async function generateOne(template, scheduledFor, { trigger = 'scheduler', now 
       subtotal: priced.totals.subtotal, taxableAmount: priced.totals.taxableAmount, totalGstAmount: priced.totals.gst, totalAmount: priced.totals.total,
       isInterState: template.isInterState, placeOfSupply: template.placeOfSupply || undefined,
       notes: [template.notes, `Recurring: ${template.name} (${periodKey})`].filter(Boolean).join('\n'),
-      termsAndConditions: template.termsAndConditions, status: 'draft', userId: owner._id, dataScope: owner.dataScope
+      termsAndConditions: template.termsAndConditions, status: 'draft', userId: owner._id, dataScope: owner.dataScope,
+      // Same printing-team review as a bill the owner raises by hand: a recurring
+      // template is not a way around it.
+      approval: require('../utils/invoiceApproval').initialApproval(owner)
     };
     let invoice = await invoiceCreation.createInvoiceWithStock(data, priced.lines, owner);
     let issued = false;
@@ -204,4 +207,59 @@ async function runDueRecurringInvoices(now = new Date()) {
   return { templates: due.length, generated, failed };
 }
 
-module.exports = { buildTemplate, runTemplate, runDueRecurringInvoices, generateOne, nextDate, periodKeyOf, RecurringError, scopeOf, CATCH_UP_LIMIT };
+const INVOICE_UNITS = ['pieces', 'nos', 'kg', 'grams', 'meters', 'rft', 'sqft', 'sqm', 'liters', 'hours', 'days', 'sets', 'reams', 'rolls', 'sheets', 'boxes'];
+const unitOf = (u) => (INVOICE_UNITS.includes(u) ? u : 'pieces');
+const escapeRegex = (x) => String(x).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * Line suggestions for the recurring-invoice form: items already billed to this
+ * customer (most recent first), then Pricing Master items, then Paper & Stock.
+ * Each carries the HSN/SAC, price, GST % and unit to fill in; a past line also
+ * carries the quantity last billed. Suggestions only fill the form: the server
+ * still checks every field when the template is saved.
+ */
+async function itemSuggestions(user, { q = '', customerId } = {}) {
+  const Invoice = mongoose.model('Invoice');
+  const Inventory = mongoose.model('Inventory');
+  const PriceItem = mongoose.model('PriceItem');
+  const scope = scopeOf(user);
+  const term = String(q).trim().slice(0, 60);
+  const rx = term ? new RegExp(escapeRegex(term), 'i') : null;
+  const out = [];
+  const seen = new Set();
+  const add = (s) => {
+    const key = s.name.trim().toLowerCase();
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    out.push(s);
+  };
+
+  if (customerId && mongoose.isValidObjectId(customerId)) {
+    const past = await Invoice.aggregate([
+      { $match: { ...scope, customerId: new mongoose.Types.ObjectId(String(customerId)), status: { $nin: ['draft', 'cancelled'] } } },
+      { $sort: { invoiceDate: -1 } }, { $limit: 60 },
+      { $unwind: '$items' },
+      ...(rx ? [{ $match: { 'items.itemName': rx } }] : []),
+      { $limit: 40 }
+    ]);
+    for (const inv of past) {
+      const i = inv.items;
+      add({ source: 'past invoice', sourceLabel: `Billed before (${inv.invoiceNumber || 'invoice'})`, name: i.itemName, hsnCode: i.hsnCode || '', unitPrice: i.unitPrice, gstRate: i.gstRate, unit: unitOf(i.unit), quantity: i.quantity });
+    }
+  }
+  const nameQ = rx ? { name: rx } : {};
+  const [prices, stock] = await Promise.all([
+    PriceItem.find({ ...scope, isActive: true, ...nameQ }).sort({ name: 1 }).limit(15).lean(),
+    Inventory.find({ ...scope, ...nameQ }).sort({ name: 1 }).limit(15).lean()
+  ]);
+  for (const p of prices) {
+    const price = p.defaultRate ?? p.slabs?.[0]?.rate ?? '';
+    add({ source: 'pricing master', sourceLabel: 'Pricing Master', name: p.name, hsnCode: p.hsnCode || '', unitPrice: price, gstRate: p.gstRate, unit: unitOf(p.unit), taxInclusive: p.taxInclusive === true });
+  }
+  for (const it of stock) {
+    add({ source: 'paper & stock', sourceLabel: 'Paper & Stock', name: it.name, hsnCode: it.hsnCode || it.sacCode || '', unitPrice: it.sellingPrice ?? it.unitCost ?? '', gstRate: it.gstRate, unit: unitOf(it.unit) });
+  }
+  return out.slice(0, 20);
+}
+
+module.exports = { itemSuggestions, buildTemplate, runTemplate, runDueRecurringInvoices, generateOne, nextDate, periodKeyOf, RecurringError, scopeOf, CATCH_UP_LIMIT };

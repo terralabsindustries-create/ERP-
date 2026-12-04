@@ -29,6 +29,8 @@ export interface RateRule {
   salesType?: string;
   minimumQuantity?: number | string;
   minimumAmount?: number | string;
+  /** "refuse": below the first slab the item is not sold (instead of using the first slab's rate). */
+  belowFirstSlab?: "first_rate" | "refuse";
   slabs: Slab[];
 }
 export interface ProductRateSummary {
@@ -44,6 +46,9 @@ export interface ProductRateSummary {
 }
 export interface ProductRateFull extends ProductRateSummary {
   cessRate?: number;
+  hsnCode?: string;
+  itemType?: "digital" | "flex" | "offset" | "general" | "";
+  mediaName?: string; paperType?: string; gsm?: number | string; printSize?: string; sides?: "simplex" | "duplex" | "";
   rules: RateRule[];
 }
 
@@ -64,7 +69,11 @@ export interface OrderLineForm {
   workType: string;
   basicDetails: string;
   additionalDetails: string;
+  /** Printing specifications; they travel to the job ticket and the production board. */
+  specs: { paperType: string; gsm: string; printMethod: string; lamination: string; finishing: string; imposition: string };
   stages: { design: boolean; printing: boolean; finishing: boolean };
+  /** Index of the quotation line this came from: the server then uses the quoted rate. */
+  quotationLine?: number;
 }
 export interface ChargeForm {
   key: number;
@@ -111,15 +120,17 @@ export interface OrderTotals {
 
 /** The request body for the price preview and for saving, from the form. */
 export function orderPayload(f: {
-  customerId: string; salesType: string; lines: OrderLineForm[]; charges: ChargeForm[]; advance?: number; isInterState?: boolean;
+  customerId: string; salesType: string; lines: OrderLineForm[]; charges: ChargeForm[]; advance?: number; isInterState?: boolean; quotationId?: string;
 }) {
   return {
+    quotationId: f.quotationId,
     customerId: f.customerId || undefined,
     salesType: f.salesType || undefined,
     isInterState: f.isInterState,
     advance: f.advance,
     lines: f.lines.filter((l) => l.product).map((l) => ({
       productId: l.product!._id,
+      quotationLine: l.quotationLine,
       copies: Number(l.copies) || 0,
       length: Number(l.length) || undefined,
       width: Number(l.width) || undefined,
@@ -131,6 +142,7 @@ export function orderPayload(f: {
       workType: l.workType,
       basicDetails: l.basicDetails,
       additionalDetails: l.additionalDetails,
+      specs: Object.fromEntries(Object.entries(l.specs || {}).filter(([, v]) => String(v).trim() !== "")),
       stages: l.stages,
     })),
     otherCharges: f.charges.filter((c) => c.name || c.amount).map((c) => ({ name: c.name, amount: Number(c.amount) || 0, gstRate: Number(c.gstRate) || 0, taxable: c.taxable })),
@@ -160,7 +172,7 @@ export interface SavedLine {
   productId: string; productName: string; productCode?: string; materialType: string; unit: string;
   copies?: number; length?: number; width?: number; dimUnit?: "ft" | "in" | "m" | "cm";
   discountType?: "percent" | "amount"; discountValue?: number; wastage?: number; workType?: string;
-  basicDetails?: string; additionalDetails?: string; stages?: { design: boolean; printing: boolean; finishing: boolean };
+  basicDetails?: string; additionalDetails?: string; specs?: Partial<OrderLineForm["specs"]> & { gsm?: number | string }; stages?: { design: boolean; printing: boolean; finishing: boolean };
   pricing?: { gstRate?: number };
   pricingSnapshot?: { override?: { rate: number; reason?: string } };
 }

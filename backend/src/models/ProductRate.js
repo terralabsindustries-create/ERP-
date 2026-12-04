@@ -26,7 +26,9 @@ const ruleSchema = new mongoose.Schema({
   salesType: { type: String, trim: true, maxlength: 40 },
   slabs: { type: [slabSchema], default: [] },
   minimumQuantity: { type: Number, min: 0 },
-  minimumAmount: { type: Number, min: 0 }
+  minimumAmount: { type: Number, min: 0 },
+  // Below the first slab: price at the first slab's rate (default) or refuse (item sold from a minimum quantity).
+  belowFirstSlab: { type: String, enum: ['first_rate', 'refuse'], default: 'first_rate' }
 }, { _id: false });
 
 const productRateSchema = new mongoose.Schema({
@@ -42,6 +44,16 @@ const productRateSchema = new mongoose.Schema({
   cessRate: { type: Number, min: 0, max: 100, default: 0 },
   isActive: { type: Boolean, default: true },
   rules: { type: [ruleSchema], default: [] },
+  // Item-master attributes (digital / flex / offset / general items, media, paper).
+  itemType: { type: String, enum: ['digital', 'flex', 'offset', 'general'] },
+  mediaName: { type: String, trim: true, maxlength: 160 },
+  paperType: { type: String, trim: true, maxlength: 80 },
+  gsm: { type: Number, min: 0 },
+  printSize: { type: String, trim: true, maxlength: 60 },
+  sides: { type: String, enum: ['simplex', 'duplex', null] },
+  inventoryItemId: { type: mongoose.Schema.Types.ObjectId, ref: 'Inventory' },
+  // Set by migration 007 when this product came from the old Pricing Master (PriceItem).
+  legacyPriceItemId: { type: mongoose.Schema.Types.ObjectId },
   updatedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' }
 }, { timestamps: true });
 

@@ -46,6 +46,7 @@ interface Customer {
   customerType: string;
   gstNumber?: string;
   state?: string;
+  paymentTermsDays?: number | null;
   status: string;
   tags?: string[];
 }
@@ -70,9 +71,13 @@ export function EditCustomerDialog({ customer, onCustomerUpdated, onCustomerDele
     customerType: customer?.customerType || "Individual",
     gstNumber: customer?.gstNumber || "",
     state: customer?.state || "",
+    paymentTermsDays: customer?.paymentTermsDays != null ? String(customer.paymentTermsDays) : "",
     status: customer?.status || "active",
     tags: customer?.tags || []
   });
+  // Every problem is shown beside its field at once; typed values are kept.
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [formError, setFormError] = useState<string | null>(null);
   const [selectedTags, setSelectedTags] = useState<string[]>(formData.tags);
   const { toast } = useToast();
 
@@ -89,9 +94,12 @@ export function EditCustomerDialog({ customer, onCustomerUpdated, onCustomerDele
         customerType: customer.customerType || "Individual",
         gstNumber: customer.gstNumber || "",
         state: customer.state || "",
+        paymentTermsDays: customer.paymentTermsDays != null ? String(customer.paymentTermsDays) : "",
         status: customer.status || "active",
         tags: customer.tags || []
       });
+      setErrors({});
+      setFormError(null);
       setSelectedTags(customer.tags || []);
     }
   }, [customer]);
@@ -105,7 +113,23 @@ export function EditCustomerDialog({ customer, onCustomerUpdated, onCustomerDele
 
   const handleInputChange = (field: string, value: string) => {
     setFormData(prev => ({ ...prev, [field]: value }));
+    setErrors((e) => { if (!e[field]) return e; const { [field]: _gone, ...rest } = e; return rest; });
   };
+
+  const validate = () => {
+    const e: Record<string, string> = {};
+    if (!formData.name.trim()) e.name = "Customer name is required";
+    if (formData.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(formData.email.trim())) e.email = "Enter a valid email address";
+    if (formData.phone && !/^\+?[\d\s()-]{7,20}$/.test(formData.phone.trim())) e.phone = "Enter a valid phone number";
+    const g = gstinError(formData.gstNumber);
+    if (g) e.gstNumber = g;
+    if (formData.paymentTermsDays !== "" && !(Number.isInteger(Number(formData.paymentTermsDays)) && Number(formData.paymentTermsDays) >= 0 && Number(formData.paymentTermsDays) <= 365)) e.paymentTermsDays = "Enter 0 to 365 days";
+    return e;
+  };
+  const stateWarning = (() => {
+    const fromGstin = stateFromGstin(formData.gstNumber);
+    return fromGstin && formData.state && fromGstin !== formData.state ? `The GSTIN is registered in ${fromGstin}, but the state is ${formData.state}. Check both.` : null;
+  })();
 
   const addTag = (tag: string) => {
     if (!selectedTags.includes(tag)) {
@@ -120,29 +144,17 @@ export function EditCustomerDialog({ customer, onCustomerUpdated, onCustomerDele
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    if (!formData.name || !formData.phone) {
-      toast({
-        title: "Missing Information",
-        description: "Please fill in all required fields",
-        variant: "destructive",
-      });
-      return;
-    }
-
-    // Validate based on customer type
-    // GST registration is optional (unregistered businesses are valid), but
-    // anything entered must be a real GSTIN.
-    const gstProblem = gstinError(formData.gstNumber);
-    if (gstProblem) {
-      toast({ title: "Invalid GST number", description: gstProblem, variant: "destructive" });
-      return;
-    }
+    setFormError(null);
+    const found = validate();
+    setErrors(found);
+    const first = ["name", "phone", "email", "gstNumber", "paymentTermsDays"].find((k) => found[k]);
+    if (first) { document.getElementById(first)?.focus(); return; }
 
     try {
       setLoading(true);
 
       // Implement API call to update customer
-      const response = await apiClient.updateCustomer(customer.id, formData);
+      const response = await apiClient.updateCustomer(customer.id, { ...formData, gstNumber: normalizeGstin(formData.gstNumber), paymentTermsDays: formData.paymentTermsDays === "" ? null : Number(formData.paymentTermsDays) } as never);
       console.log('📋 Update customer response:', response);
 
       toast({
@@ -156,11 +168,7 @@ export function EditCustomerDialog({ customer, onCustomerUpdated, onCustomerDele
       }
     } catch (error) {
       console.error('Error updating customer:', error);
-      toast({
-        title: "Error",
-        description: "Failed to update customer",
-        variant: "destructive",
-      });
+      setFormError((error as { message?: string })?.message || "Failed to update customer");
     } finally {
       setLoading(false);
     }
@@ -227,35 +235,39 @@ export function EditCustomerDialog({ customer, onCustomerUpdated, onCustomerDele
             </DialogDescription>
           </DialogHeader>
 
-          <form onSubmit={handleSubmit} className="space-y-4">
+          <form onSubmit={handleSubmit} className="space-y-4" noValidate>
+            {formError && <p className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive" role="alert">{formError}</p>}
             <div className="space-y-2">
               <Label htmlFor="name">Customer Name *</Label>
               <Input
                 id="name"
                 value={formData.name}
                 onChange={(e) => handleInputChange("name", e.target.value)}
-                required
+                aria-invalid={!!errors.name}
               />
+              {errors.name && <p className="text-xs text-destructive" role="alert">{errors.name}</p>}
             </div>
 
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
-                <Label htmlFor="phone">Phone Number *</Label>
+                <Label htmlFor="phone">Phone Number</Label>
                 <Input
                   id="phone"
                   value={formData.phone}
                   onChange={(e) => handleInputChange("phone", e.target.value)}
-                  required
+                  aria-invalid={!!errors.phone}
                 />
+                {errors.phone && <p className="text-xs text-destructive" role="alert">{errors.phone}</p>}
               </div>
               <div className="space-y-2">
                 <Label htmlFor="email">Email Address</Label>
                 <Input
                   id="email"
-                  type="email"
                   value={formData.email}
                   onChange={(e) => handleInputChange("email", e.target.value)}
+                  aria-invalid={!!errors.email}
                 />
+                {errors.email && <p className="text-xs text-destructive" role="alert">{errors.email}</p>}
               </div>
             </div>
 
@@ -308,8 +320,8 @@ export function EditCustomerDialog({ customer, onCustomerUpdated, onCustomerDele
                   maxLength={15}
                   aria-invalid={!!gstinError(formData.gstNumber)}
                 />
-                {gstinError(formData.gstNumber) && (
-                  <p className="text-xs text-destructive" role="alert">{gstinError(formData.gstNumber)}</p>
+                {(errors.gstNumber || gstinError(formData.gstNumber)) && (
+                  <p className="text-xs text-destructive" role="alert">{errors.gstNumber || gstinError(formData.gstNumber)}</p>
                 )}
               </div>
             )}
@@ -325,6 +337,23 @@ export function EditCustomerDialog({ customer, onCustomerUpdated, onCustomerDele
                 <option value="">Select state</option>
                 {GST_STATES.map((st) => <option key={st.code} value={st.name}>{st.name}</option>)}
               </select>
+            </div>
+
+            {stateWarning && <p className="text-xs text-amber-600" role="status">{stateWarning}</p>}
+
+            <div className="space-y-2">
+              <Label htmlFor="paymentTermsDays">Payment terms (days)</Label>
+              <Input
+                id="paymentTermsDays"
+                type="number"
+                min={0}
+                max={365}
+                value={formData.paymentTermsDays}
+                onChange={(e) => handleInputChange("paymentTermsDays", e.target.value)}
+                placeholder="Blank = business default (30). 0 = due on receipt"
+                aria-invalid={!!errors.paymentTermsDays}
+              />
+              {errors.paymentTermsDays && <p className="text-xs text-destructive" role="alert">{errors.paymentTermsDays}</p>}
             </div>
 
             <div className="space-y-2">

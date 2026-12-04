@@ -5,7 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Card, CardContent } from "@/components/ui/card";
-import { MAX_SUGGESTIONS, SuggestionPopover } from "@/components/ui/suggestion-popover";
+import { matchItems, SuggestionPopover } from "@/components/ui/suggestion-popover";
 import { Plus, Trash2, FileText, Link, UserPlus } from "lucide-react";
 import apiClient from "@/lib/apiClient";
 import { useToast } from "@/hooks/use-toast";
@@ -24,6 +24,7 @@ import { QuotationSavedDialog, type SavedQuotation } from "@/components/quotatio
 /** A line to start a quotation with, in the quotation API's terms (e.g. from the print estimator). */
 export interface QuotationItem {
   item_name: string;
+  dimension_unit?: string;
   description: string;
   quantity: number;
   unit: string;
@@ -174,7 +175,7 @@ export const CreateQuotationDialog = ({
     setItems(
       quotation.items.length
         ? quotation.items.map((i) =>
-            lineDraftFrom(nextKey.current++, { itemName: i.item_name, description: i.description, hsnCode: i.hsn_code, quantity: i.quantity, unit: i.unit, unitPrice: i.unit_price, length: i.length, width: i.width, gstRate: i.tax_rate })
+            lineDraftFrom(nextKey.current++, { itemName: i.item_name, description: i.description, hsnCode: i.hsn_code, quantity: i.quantity, unit: i.unit, unitPrice: i.unit_price, length: i.length, width: i.width, gstRate: i.tax_rate, dimensionUnit: i.dimension_unit })
           )
         : [newLineDraft(nextKey.current++)]
     );
@@ -316,7 +317,8 @@ export const CreateQuotationDialog = ({
             unit_price: p.unitPrice,
             length: p.length,
             width: p.width,
-            tax_rate: p.gstRate
+            tax_rate: p.gstRate,
+            ...(p.dimensionUnit ? { dimension_unit: p.dimensionUnit } : {})
           };
         }),
       };
@@ -366,7 +368,7 @@ export const CreateQuotationDialog = ({
           if (initialItems?.length) {
             setItems(
               initialItems.map((i) =>
-                lineDraftFrom(nextKey.current++, { itemName: i.item_name, description: i.description, hsnCode: i.hsn_code, quantity: i.quantity, unit: i.unit, unitPrice: i.unit_price, length: i.length, width: i.width, gstRate: i.tax_rate })
+                lineDraftFrom(nextKey.current++, { itemName: i.item_name, description: i.description, hsnCode: i.hsn_code, quantity: i.quantity, unit: i.unit, unitPrice: i.unit_price, length: i.length, width: i.width, gstRate: i.tax_rate, dimensionUnit: i.dimension_unit })
               )
             );
           }
@@ -491,7 +493,7 @@ export const CreateQuotationDialog = ({
                         onOpenChange={(next) => setOpenItemSuggestion(next ? index : null)}
                         items={(() => {
                           const query = item.itemName.trim().toLowerCase();
-                          return (query ? inventoryItems.filter((inv) => inv.name.toLowerCase().includes(query)) : inventoryItems).slice(0, MAX_SUGGESTIONS);
+                          return matchItems(inventoryItems, query, (inv) => inv.name);
                         })()}
                         getKey={(invItem) => invItem._id || invItem.id || invItem.name}
                         onSelect={(invItem) => selectInventoryItem(index, invItem.name)}

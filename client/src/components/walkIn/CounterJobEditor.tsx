@@ -1,3 +1,4 @@
+import { ProductQuotePicker } from "@/components/pricing/ProductQuotePicker";
 import { useEffect, useState } from "react";
 import { Check, Link2, UserRound, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -433,6 +434,8 @@ export function CounterJobEditor({
 
       <EditorSection title="Price" description="What the job is billed at. Bills carry no GST.">
         {billed && <p className="rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground">Billed on {job?.billing?.invoiceNumber}. The price and advance can't change.</p>}
+        <ProductQuotePicker idPrefix="cj" quantity={Number(form.quantity) || 1} customerId={form.customerId || undefined}
+          onQuote={(q) => { if (q) set("estimatedCost", String(q.taxable)); }} />
         <div className="grid grid-cols-2 gap-3">
           <div className="space-y-1.5">
             <Label htmlFor="cj-price">Estimated price (₹)</Label>

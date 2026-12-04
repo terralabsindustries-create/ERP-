@@ -1,3 +1,4 @@
+import { ProductQuotePicker, type ProductQuote } from "@/components/pricing/ProductQuotePicker";
 import { useMemo, useState } from "react";
 import { Calculator, ClipboardList, Copy, Printer, RotateCcw, Save } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -260,9 +261,12 @@ export default function PrintEstimator() {
     setSizeUnit(d.sizeUnit);
   };
 
-  // Quotations price per piece to the paisa; round up so the quote never
-  // comes in under the estimate.
-  const quotedRate = Math.ceil(Math.round(result.perPiece * 1e6) / 1e4) / 100;
+  // The quotation carries the estimate's exact per-piece price (not one rounded
+  // to the paisa), so quantity × rate gives the same total as the estimate:
+  // rounding happens once, on the line amount.
+  const quotedRate = Math.round(result.perPiece * 1e8) / 1e8;
+  const [master, setMaster] = useState<ProductQuote | null>(null);
+  const [useMaster, setUseMaster] = useState(false);
   const quotationItems = result.error
     ? []
     : [
@@ -271,7 +275,8 @@ export default function PrintEstimator() {
           description: specLine,
           quantity: input.quantity,
           unit: "pieces",
-          unit_price: quotedRate,
+          // Cost-plus estimate by default; the product master's rate when the user chooses it.
+          unit_price: useMaster && master ? master.unitPriceExclTax : quotedRate,
           tax_rate: input.gstPercent,
         },
       ];
@@ -562,6 +567,15 @@ export default function PrintEstimator() {
                 </>
               )}
 
+              <div className="mt-5 space-y-1.5 print:hidden">
+                <ProductQuotePicker idPrefix="est" quantity={Math.max(1, Number(input.quantity) || 1)} onQuote={setMaster} />
+                {master && !result.error && (
+                  <label className="flex items-start gap-2 text-xs">
+                    <input type="checkbox" checked={useMaster} onChange={(e) => setUseMaster(e.target.checked)} aria-label="Quote at the product master rate" />
+                    <span>Quote at the master rate ({formatINR(master.taxable)} before GST) instead of this estimate ({formatINR(result.taxable)}). Difference {formatINR(master.taxable - result.taxable)}.</span>
+                  </label>
+                )}
+              </div>
               <div className="mt-5 grid grid-cols-2 gap-2 print:hidden">
                 {hasPermission("Quotations: Create & Edit") && !result.error && (
                   <CreateQuotationDialog initialItems={quotationItems}>
@@ -572,7 +586,7 @@ export default function PrintEstimator() {
                 )}
                 {hasPermission("Quotations: Create & Edit") && !result.error && (
                   <p className="col-span-2 -mt-0.5 text-center text-[11px] text-muted-foreground">
-                    Quoted at ₹{quotedRate.toFixed(2)}/pc × {input.quantity.toLocaleString("en-IN")} pcs + {input.gstPercent}% GST
+                    Quoted at ₹{quotedRate.toFixed(4)}/pc × {input.quantity.toLocaleString("en-IN")} pcs = ₹{result.taxable.toFixed(2)} + {input.gstPercent}% GST
                   </p>
                 )}
                 <Button variant="outline" className="gap-1.5" onClick={copySummary} disabled={!!result.error}>

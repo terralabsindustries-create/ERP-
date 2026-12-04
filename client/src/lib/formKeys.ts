@@ -45,6 +45,8 @@ const usable = (el: HTMLElement) =>
 
 /** onKeyDown for a <form>: Enter in a field moves to the next field instead of submitting. */
 export function moveFocusOnEnter(e: KeyboardEvent<HTMLElement>) {
+  // A field's own Enter handler (a suggestion pick, "add customer") already acted.
+  if (e.defaultPrevented) return;
   const target = e.target as HTMLElement & { type?: string };
   const action = enterAction(
     { key: e.key, shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey, isComposing: e.nativeEvent?.isComposing },

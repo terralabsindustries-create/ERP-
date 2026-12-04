@@ -34,10 +34,13 @@ const asIds = (ids) => ids.map((id) => (id instanceof mongoose.Types.ObjectId ? 
  * @returns {Promise<Map<string, object>>}
  */
 async function financialsFor(customerIds, scope = {}, { invoiceExtra = {} } = {}) {
-  const Job = mongoose.model('Job');
-  const Invoice = mongoose.model('Invoice');
-  const Payment = mongoose.model('Payment');
-  const CreditNote = mongoose.model('CreditNote');
+  // Loaded here (not mongoose.model lookups): a script that has not loaded
+  // every model, such as migration 003 run from scripts/migrate.js, still works.
+  // Inside the function, so the Customer model can require this file freely.
+  const Job = require('../models/Job');
+  const Invoice = require('../models/Invoice');
+  const Payment = require('../models/Payment');
+  const CreditNote = require('../models/CreditNote');
   const { unallocatedOf } = require('./paymentLedger');
   const ids = asIds(customerIds);
   const out = new Map(ids.map((id) => [String(id), blank()]));

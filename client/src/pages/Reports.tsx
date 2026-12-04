@@ -210,6 +210,24 @@ export default function Reports() {
     }
   };
 
+  // Design charges bill by bill (GET /api/reports/design-charges/export), for
+  // the selected month or the design-charge table's year.
+  const [designExporting, setDesignExporting] = useState<string | null>(null);
+  const monthLabel = format(new Date(`${selectedMonth}-01T00:00:00`), "MMM yyyy");
+  const exportDesign = async (fileFormat: "xlsx" | "pdf" | "csv", forMonth: boolean) => {
+    const year = forMonth ? Number(selectedMonth.slice(0, 4)) : designYear;
+    const month = forMonth ? Number(selectedMonth.slice(5, 7)) : undefined;
+    setDesignExporting(fileFormat);
+    try {
+      const qs = new URLSearchParams({ year: String(year), format: fileFormat, ...(month ? { month: String(month) } : {}) });
+      await apiClient.downloadExport(`/reports/design-charges/export?${qs}`, `Design_charges_${month ? selectedMonth : year}.${fileFormat}`);
+    } catch (error) {
+      toast({ title: "Export failed", description: error instanceof Error ? error.message : undefined, variant: "destructive" });
+    } finally {
+      setDesignExporting(null);
+    }
+  };
+
   const openEmailDialog = () => {
     if (!reportData) return;
     setEmailError(null);
@@ -349,6 +367,25 @@ export default function Reports() {
                 <p className="text-sm text-muted-foreground">By month, from saved invoices and quotations. The two columns are separate figures and are never added together.</p>
               </div>
               <div className="flex items-center gap-2">
+                {canExport && (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button variant="outline" size="sm" loading={!!designExporting}>
+                        <Download />
+                        Export
+                        <ChevronDown className="opacity-60" />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                      <DropdownMenuItem onSelect={() => exportDesign("xlsx", true)}><FileSpreadsheet /> {monthLabel} — Excel</DropdownMenuItem>
+                      <DropdownMenuItem onSelect={() => exportDesign("pdf", true)}><FileText /> {monthLabel} — PDF</DropdownMenuItem>
+                      <DropdownMenuItem onSelect={() => exportDesign("csv", true)}><Sheet /> {monthLabel} — CSV</DropdownMenuItem>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem onSelect={() => exportDesign("xlsx", false)}><FileSpreadsheet /> Year {designYear} — Excel (by month)</DropdownMenuItem>
+                      <DropdownMenuItem onSelect={() => exportDesign("pdf", false)}><FileText /> Year {designYear} — PDF</DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                )}
                 <Label htmlFor="design-year" className="text-sm font-normal text-muted-foreground">
                   Year
                 </Label>

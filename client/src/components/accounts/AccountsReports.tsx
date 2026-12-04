@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { fmtDate } from "@/lib/format";
+import { fmtDate, humanize } from "@/lib/format";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -298,7 +298,7 @@ export function AccountsReports() {
                         </span>
                       </td>
                       <td className="py-3 px-4 text-sm">{transaction.description}</td>
-                      <td className="py-3 px-4 text-sm text-muted-foreground">{transaction.category}</td>
+                      <td className="py-3 px-4 text-sm text-muted-foreground">{humanize(transaction.category)}</td>
                       <td className="py-3 px-4">
                         <Badge
                           variant={transaction.transactionType === 'income' ? 'default' : transaction.transactionType === 'expense' ? 'destructive' : 'secondary'}

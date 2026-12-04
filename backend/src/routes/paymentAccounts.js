@@ -71,7 +71,9 @@ async function balancesOf(user, ids) {
 const openingEntry = (account, user) => ({
   transactionType: 'opening_balance',
   category: 'opening_balance',
-  amount: round2(account.openingBalance),
+  // A negative (overdrawn) opening is stored as its size, posted as a debit.
+  amount: Math.abs(round2(account.openingBalance)),
+  ...(account.openingBalance < 0 ? { adjustmentDirection: 'out' } : {}),
   description: `Opening balance of ${account.nickname}`,
   postedAt: account.openingDate,
   paymentMethod: account.kind === 'cash' ? 'cash' : 'bank_transfer',
@@ -83,6 +85,28 @@ const openingEntry = (account, user) => ({
   dataScope: user.dataScope
 });
 
+/**
+ * Opening balance rules. Cash, wallet and bank accounts can only open with
+ * money in them: a negative figure cannot be posted to the ledger as an
+ * opening entry. (An overdrawn bank account would need a debit opening entry,
+ * which is a separate business decision.) Returns a message or null.
+ */
+const openingBalanceError = (kind, value, { allowOverdraft = false, overdraftLimit = null } = {}) => {
+  if (value === undefined || value === null || value === '') return null;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 'Opening balance must be a number';
+  if (Math.abs(n) > 1e12) return 'Opening balance is too large';
+  if (n >= 0) return null;
+  // A negative (debit) opening is only for a bank account with overdraft on, within its limit.
+  if (kind !== 'bank') return `A ${KIND_LABEL[kind] ? KIND_LABEL[kind].toLowerCase() : 'payment'} account cannot open with a negative balance. Enter 0 or more.`;
+  if (!allowOverdraft) return 'A bank account can open with a negative (overdrawn) balance only when overdraft is enabled for it.';
+  if (overdraftLimit !== null && overdraftLimit !== undefined && -n > Number(overdraftLimit)) return `The opening overdraft ₹${-n} is more than the overdraft limit ₹${overdraftLimit}.`;
+  return null;
+};
+const fieldError = (res, field, message) => res.status(400).json({ status: 'error', code: 'VALIDATION_FAILED', message, errors: [{ path: field, field, msg: message }] });
+
+const created_kind_bank = (req) => req.body.kind === 'bank';
+
 const accountRules = (isNew) => [
   ...(isNew ? [body('kind').isIn(PaymentAccount.KINDS).withMessage('Choose cash, bank or wallet')] : [body('kind').optional().isIn(PaymentAccount.KINDS)]),
   body('nickname')[isNew ? 'exists' : 'optional']().isString().trim().isLength({ min: 1, max: 60 }).withMessage('Give the account a name (up to 60 characters)'),
@@ -92,8 +116,10 @@ const accountRules = (isNew) => [
   body('ifscCode').optional({ values: 'falsy' }).isString().trim().matches(/^[A-Za-z]{4}0[A-Za-z0-9]{6}$/).withMessage('Enter a valid 11-character IFSC code'),
   body('provider').optional({ values: 'falsy' }).isString().trim().isLength({ max: 40 }),
   body('walletId').optional({ values: 'falsy' }).isString().trim().isLength({ max: 80 }),
-  body('openingBalance').optional({ values: 'null' }).isFloat({ min: -1e12, max: 1e12 }).withMessage('Opening balance must be a number'),
+  body('openingBalance').optional({ values: 'null' }).custom((v, { req }) => { const m = openingBalanceError(req.body.kind, v, { allowOverdraft: req.body.allowOverdraft === true, overdraftLimit: req.body.overdraftLimit === '' ? null : req.body.overdraftLimit }); if (m) throw new Error(m); return true; }),
   body('openingDate').optional({ values: 'falsy' }).custom(isDay).withMessage('Choose a valid opening date'),
+  body('allowOverdraft').optional().isBoolean().withMessage('Overdraft must be on or off'),
+  body('overdraftLimit').optional({ values: 'null' }).custom((v) => v === '' || (Number.isFinite(Number(v)) && Number(v) >= 0)).withMessage('The overdraft limit must be 0 or more'),
   body('isActive').optional().isBoolean(),
   body('notes').optional({ values: 'falsy' }).isString().trim().isLength({ max: 500 })
 ];
@@ -165,7 +191,7 @@ router.get('/collections', requirePermission('Accounts'), [
     if (req.query.search) {
       const rx = new RegExp(req.query.search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
       after.push({ $match: { $or: [
-        { 'payment.paymentId': rx }, { 'payment.customerName': rx }, { 'payment.invoiceNumber': rx },
+        { 'payment.paymentId': rx }, { 'payment.receiptNumber': rx }, { 'payment.customerName': rx }, { 'payment.invoiceNumber': rx },
         { 'payment.allocations.invoiceNumber': rx }, { 'payment.referenceNumber': rx }, { referenceNumber: rx }
       ] } });
     }
@@ -184,7 +210,7 @@ router.get('/collections', requirePermission('Accounts'), [
           localField: 'sourcePaymentId',
           foreignField: '_id',
           as: 'payment',
-          pipeline: [{ $project: { paymentId: 1, customerName: 1, customerId: 1, invoiceNumber: 1, 'allocations.invoiceNumber': 1, paymentMethod: 1, referenceNumber: 1, collectedByName: 1, paymentDate: 1 } }]
+          pipeline: [{ $project: { paymentId: 1, receiptNumber: 1, customerName: 1, customerId: 1, invoiceNumber: 1, 'allocations.invoiceNumber': 1, paymentMethod: 1, referenceNumber: 1, collectedByName: 1, paymentDate: 1 } }]
         }
       },
       { $unwind: { path: '$payment', preserveNullAndEmptyArrays: true } },
@@ -214,7 +240,7 @@ router.get('/collections', requirePermission('Accounts'), [
         amount: round2(r.amount),
         method: r.method || null,
         account: account ? { _id: account._id, nickname: account.nickname, kind: account.kind, kindLabel: KIND_LABEL[account.kind] } : null,
-        payment: r.payment ? { _id: p._id, paymentId: p.paymentId, customerName: p.customerName || '', invoices, reference: p.referenceNumber || r.referenceNumber || '', collectedByName: p.collectedByName || '' } : null
+        payment: r.payment ? { _id: p._id, paymentId: p.paymentId, receiptNumber: p.receiptNumber || '', customerName: p.customerName || '', invoices, reference: p.referenceNumber || r.referenceNumber || '', collectedByName: p.collectedByName || '' } : null
       };
     });
     const totals = { count: result?.totals[0]?.count || 0, amount: round2(result?.totals[0]?.amount || 0) };
@@ -319,6 +345,22 @@ router.get('/summary', requirePermission('Accounts'), [
 
 // GET /api/payment-accounts/:id?reveal=true — one account; the full account
 // number only for logins that can edit accounts, and only when asked.
+// (Before /:id, which would otherwise take "verifications" as an id.)
+router.get('/verifications', requirePermission('Accounts'), [
+  query('from').optional().custom(isDay), query('to').optional().custom(isDay), query('accountId').optional().isMongoId()
+], validate, async (req, res) => {
+  try {
+    const filter = { ...(req.user.dataScope ? { dataScope: req.user.dataScope } : { userId: req.user._id }) };
+    if (req.query.from || req.query.to) filter.day = { ...(req.query.from ? { $gte: req.query.from } : {}), ...(req.query.to ? { $lte: req.query.to } : {}) };
+    if (req.query.accountId) filter.paymentAccountId = req.query.accountId;
+    const verifications = await require('../models/CollectionVerification').find(filter).sort({ day: -1, accountName: 1 }).limit(500).lean();
+    res.json({ status: 'success', data: { verifications } });
+  } catch (error) {
+    console.error('List verifications error:', error);
+    res.status(500).json({ status: 'error', message: 'Server error while loading verifications' });
+  }
+});
+
 router.get('/:id', [query('reveal').optional().isBoolean()], validate, async (req, res) => {
   try {
     const account = await findAccount(req, req.params.id);
@@ -392,6 +434,8 @@ router.post('/', requirePermission('Accounts: Create & Edit'), accountRules(true
         kind: req.body.kind,
         nicknameKey: PaymentAccount.nicknameKey(data.nickname),
         openingBalance: round2(req.body.openingBalance || 0),
+        allowOverdraft: created_kind_bank(req) && req.body.allowOverdraft === true,
+        overdraftLimit: created_kind_bank(req) && req.body.allowOverdraft === true && req.body.overdraftLimit !== undefined && req.body.overdraftLimit !== '' && req.body.overdraftLimit !== null ? round2(req.body.overdraftLimit) : null,
         openingDate: istStart(req.body.openingDate || istToday()),
         isActive: req.body.isActive !== false,
         userId: req.user._id,
@@ -438,6 +482,20 @@ router.put('/:id', requirePermission('Accounts: Create & Edit'), accountRules(fa
       }
       set.kind = req.body.kind;
     }
+    const kindNow = req.body.kind || account.kind;
+    const allowNow = kindNow === 'bank' && (req.body.allowOverdraft !== undefined ? req.body.allowOverdraft === true : account.allowOverdraft === true);
+    const limitNow = req.body.overdraftLimit !== undefined ? (req.body.overdraftLimit === '' || req.body.overdraftLimit === null ? null : round2(req.body.overdraftLimit)) : account.overdraftLimit;
+    if (req.body.allowOverdraft !== undefined || req.body.overdraftLimit !== undefined) {
+      Object.assign(set, { allowOverdraft: allowNow, overdraftLimit: allowNow ? limitNow : null });
+      // Switching overdraft off (or lowering the limit) must not leave the account below its new floor.
+      const [bal] = [(await balancesOf(req.user, [account._id])).get(String(account._id))];
+      const floor = allowNow ? (limitNow === null ? -Infinity : -limitNow) : 0;
+      if (bal < floor - 0.005) return fieldError(res, 'allowOverdraft', `${account.nickname} is at ₹${bal}, below the new limit. Bring the balance up first.`);
+    }
+    if (req.body.openingBalance !== undefined) {
+      const m = openingBalanceError(kindNow, req.body.openingBalance, { allowOverdraft: allowNow, overdraftLimit: limitNow });
+      if (m) return fieldError(res, 'openingBalance', m);
+    }
     const openingChanged = req.body.openingBalance !== undefined || req.body.openingDate;
     const openingBalance = req.body.openingBalance !== undefined ? round2(req.body.openingBalance || 0) : account.openingBalance;
     const openingDate = req.body.openingDate ? istStart(req.body.openingDate) : account.openingDate;
@@ -468,7 +526,7 @@ router.put('/:id', requirePermission('Accounts: Create & Edit'), accountRules(fa
         const entry = openingEntry({ ...after, openingBalance, openingDate }, req.user);
         if (opening && openingBalance !== 0) {
           if (!opening.reconciled) {
-            await AccountTransaction.updateOne({ _id: opening._id }, { $set: { amount: entry.amount, postedAt: entry.postedAt, accountName: entry.accountName, accountType: entry.accountType, description: entry.description, status: 'completed' } }, { session });
+            await AccountTransaction.updateOne({ _id: opening._id }, { $set: { amount: entry.amount, postedAt: entry.postedAt, accountName: entry.accountName, accountType: entry.accountType, description: entry.description, status: 'completed', ...(entry.adjustmentDirection ? { adjustmentDirection: entry.adjustmentDirection } : {}) }, ...(entry.adjustmentDirection ? {} : { $unset: { adjustmentDirection: '' } }) }, { session });
             onUndo(() => AccountTransaction.replaceOne({ _id: opening._id }, opening));
           }
         } else if (opening && openingBalance === 0) {
@@ -501,6 +559,40 @@ router.put('/:id', requirePermission('Accounts: Create & Edit'), accountRules(fa
   count) at the end of `date`: the difference is posted as a balance
   adjustment in or out, so the reason is on record. No difference, no entry.
 */
+/**
+ * The account's recorded balance at the end of an India-calendar day, and —
+ * when `actual` differs — the balance adjustment entry that brings it there
+ * (posted at the last moment of that day). Shared by "Adjust balance" and the
+ * end-of-day verification.
+ */
+async function adjustToActual(req, account, day, actual, note) {
+  const dayEnd = new Date(istStart(day).getTime() + DAY_MS);
+  const [row] = (await AccountTransaction.paymentAccountActivity(await accountScope(req.user), dayEnd, dayEnd))
+    .filter((r) => String(r._id) === String(account._id));
+  const recorded = round2(row?.before || 0);
+  const difference = round2(Number(actual) - recorded);
+  if (Math.abs(difference) < 0.005) return { recorded, difference: 0, entry: null };
+  const entry = await AccountTransaction.createWithUniqueNumber({
+    transactionType: 'adjustment',
+    adjustmentDirection: difference > 0 ? 'in' : 'out',
+    category: 'Balance adjustment',
+    amount: Math.abs(difference),
+    description: `Balance adjustment for ${account.nickname}: ${note.trim()}`,
+    notes: `Recorded ₹${recorded} at the end of ${day}; actual ₹${round2(actual)}.`,
+    // The last moment of that day, so the adjustment closes it.
+    postedAt: new Date(dayEnd.getTime() - 1),
+    paymentMethod: account.kind === 'cash' ? 'cash' : 'other',
+    accountType: PaymentAccount.ledgerType(account.kind),
+    accountName: account.nickname,
+    paymentAccountId: account._id,
+    status: 'completed',
+    userId: req.user._id,
+    dataScope: req.user.dataScope
+  });
+  log(req, account, 'Payment Account Adjusted', `${account.nickname}: recorded ₹${recorded}, actual ₹${round2(actual)} on ${day} (${note.trim()})`, 'update', { severity: 'high' });
+  return { recorded, difference, entry };
+}
+
 router.post('/:id/adjust', requirePermission('Accounts: Create & Edit'), [
   body('actualBalance').isFloat({ min: -1e12, max: 1e12 }).withMessage('Enter the actual balance'),
   body('date').optional({ values: 'falsy' }).custom(isDay).withMessage('Choose a valid day'),
@@ -510,36 +602,87 @@ router.post('/:id/adjust', requirePermission('Accounts: Create & Edit'), [
     const account = await findAccount(req, req.params.id);
     if (!account) return res.status(404).json({ status: 'error', message: 'Payment account not found' });
     const day = req.body.date || istToday();
-    const dayEnd = new Date(istStart(day).getTime() + DAY_MS);
-    const [row] = (await AccountTransaction.paymentAccountActivity(await accountScope(req.user), dayEnd, dayEnd))
-      .filter((r) => String(r._id) === String(account._id));
-    const recorded = round2(row?.before || 0);
-    const difference = round2(Number(req.body.actualBalance) - recorded);
-    if (Math.abs(difference) < 0.005) return res.json({ status: 'success', message: 'The recorded balance already matches', data: { recorded, difference: 0 } });
-    const entry = await AccountTransaction.createWithUniqueNumber({
-      transactionType: 'adjustment',
-      adjustmentDirection: difference > 0 ? 'in' : 'out',
-      category: 'Balance adjustment',
-      amount: Math.abs(difference),
-      description: `Balance adjustment for ${account.nickname}: ${req.body.note.trim()}`,
-      notes: `Recorded ₹${recorded} at the end of ${day}; actual ₹${round2(req.body.actualBalance)}.`,
-      // The last moment of that day, so the adjustment closes it.
-      postedAt: new Date(dayEnd.getTime() - 1),
-      paymentMethod: account.kind === 'cash' ? 'cash' : 'other',
-      accountType: PaymentAccount.ledgerType(account.kind),
-      accountName: account.nickname,
-      paymentAccountId: account._id,
-      status: 'completed',
-      userId: req.user._id,
-      dataScope: req.user.dataScope
-    });
-    log(req, account, 'Payment Account Adjusted', `${account.nickname}: recorded ₹${recorded}, actual ₹${round2(req.body.actualBalance)} on ${day} (${req.body.note.trim()})`, 'update', { severity: 'high' });
+    const { recorded, difference, entry } = await adjustToActual(req, account, day, req.body.actualBalance, req.body.note);
+    if (!entry) return res.json({ status: 'success', message: 'The recorded balance already matches', data: { recorded, difference: 0 } });
     res.status(201).json({ status: 'success', data: { recorded, difference, entry } });
   } catch (error) {
     console.error('Adjust payment account error:', error);
     res.status(500).json({ status: 'error', message: 'Server error while adjusting the balance' });
   }
 });
+
+/*
+  End-of-day collection verification.
+    POST /:id/verify-day { day, counted, note, adjust = true }
+      expected = the books' balance at the end of the day; variance = counted − expected.
+      The note is always required; a variance is posted as a balance adjustment
+      (unless adjust=false, e.g. while it is being investigated). One per account per day.
+    GET  /verifications?from&to&accountId
+*/
+const CollectionVerification = require('../models/CollectionVerification');
+router.post('/:id/verify-day', requirePermission('Accounts: Create & Edit'), [
+  body('day').optional({ values: 'falsy' }).custom(isDay).withMessage('Choose a valid day'),
+  body('counted').isFloat({ min: -1e12, max: 1e12 }).withMessage('Enter the amount actually counted'),
+  body('note').isString().trim().isLength({ min: 3, max: 500 }).withMessage('A note is required (3–500 characters)'),
+  body('adjust').optional().isBoolean().toBoolean()
+], validate, async (req, res) => {
+  try {
+    const account = await findAccount(req, req.params.id);
+    if (!account) return res.status(404).json({ status: 'error', message: 'Payment account not found' });
+    const day = req.body.day || istToday();
+    if (day > istToday()) return res.status(400).json({ status: 'error', message: 'A day in the future cannot be verified' });
+    const scope = { ...(req.user.dataScope ? { dataScope: req.user.dataScope } : { userId: req.user._id }), paymentAccountId: account._id, day };
+    if (await CollectionVerification.exists(scope)) {
+      return res.status(409).json({ status: 'error', code: 'ALREADY_VERIFIED', message: `${account.nickname} is already verified for ${day}.` });
+    }
+    const counted = round2(req.body.counted);
+    const note = req.body.note.trim();
+    const dayEnd = new Date(istStart(day).getTime() + DAY_MS);
+    const recordedAt = async () => {
+      const [row] = (await AccountTransaction.paymentAccountActivity(await accountScope(req.user), dayEnd, dayEnd)).filter((r) => String(r._id) === String(account._id));
+      return round2(row?.before || 0);
+    };
+    // Claim the day first. The one-per-account-per-day index refuses a second
+    // submission here, before any adjustment is posted, so two people
+    // verifying at the same moment cannot both move the balance.
+    const recorded = await recordedAt();
+    let verification;
+    try {
+      verification = await CollectionVerification.create({
+        paymentAccountId: account._id, accountName: account.nickname, accountKind: account.kind, day,
+        expected: recorded, counted, variance: round2(counted - recorded), note,
+        verifiedBy: req.user._id, verifiedByName: req.user.fullName || req.user.email, verifiedAt: new Date(),
+        userId: req.user._id, dataScope: req.user.dataScope
+      });
+    } catch (error) {
+      if (error.code === 11000) return res.status(409).json({ status: 'error', code: 'ALREADY_VERIFIED', message: `${account.nickname} is already verified for ${day}.` });
+      throw error;
+    }
+    // Then settle the variance with the existing balance adjustment, and keep
+    // what it found (the balance may have moved since the claim). If that
+    // fails, the claim is withdrawn so the day can be verified again.
+    let result = { recorded, difference: round2(counted - recorded), entry: null };
+    if (req.body.adjust !== false) {
+      try {
+        result = await adjustToActual(req, account, day, counted, `End-of-day count: ${note}`);
+        verification.expected = result.recorded;
+        verification.variance = result.difference;
+        verification.adjustmentEntryId = result.entry?._id;
+        await verification.save();
+      } catch (error) {
+        await CollectionVerification.deleteOne({ _id: verification._id }).catch(() => {});
+        if (result.entry?._id) await AccountTransaction.deleteOne({ _id: result.entry._id }).catch(() => {});
+        throw error;
+      }
+    }
+    log(req, account, 'Collection Verified', `${account.nickname} ${day}: expected ₹${result.recorded}, counted ₹${counted}, variance ₹${result.difference} (${note})`, 'approve', { severity: Math.abs(result.difference) >= 0.005 ? 'high' : 'medium' });
+    res.status(201).json({ status: 'success', data: { verification } });
+  } catch (error) {
+    console.error('Verify day error:', error);
+    res.status(500).json({ status: 'error', message: 'Server error while recording the verification' });
+  }
+});
+
 
 // DELETE /api/payment-accounts/:id — only an account nothing was recorded
 // against; one with history is deactivated instead, so the history stays.

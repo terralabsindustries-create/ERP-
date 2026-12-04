@@ -10,11 +10,14 @@ const { validate } = require('../middleware/validate');
 const { userCan } = require('../middleware/requirePermission');
 const { orgMemberIds, orgScope } = require('../utils/accessScope');
 
+const { businessToday, overdueFilter } = require('../utils/deliveryRules');
+const { syncJobDelivery, orderedQuantity, deliveredSoFar, lineProgress } = require('../services/deliverySync');
+const { outstandingForJob } = require('../services/deliveryPayment');
 const router = express.Router();
 
 const DAY = 864e5;
 const { STATUSES, PRIORITIES, TIME_SLOTS } = Delivery;
-const VIEWS = ['today', 'upcoming', 'in_transit', 'delivered', 'failed', 'all'];
+const VIEWS = ['today', 'overdue', 'upcoming', 'in_transit', 'delivered', 'failed', 'all'];
 const DATE_RE = /^\d{4}-\d{2}-\d{2}/;
 const STATUS_LABEL = { scheduled: 'scheduled', in_transit: 'in transit', delivered: 'delivered', failed: 'failed', cancelled: 'cancelled' };
 const POPULATE = [
@@ -35,7 +38,7 @@ const isId = (id) => mongoose.isValidObjectId(id) && String(new mongoose.Types.O
 const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /** "2026-10-13" (or an ISO string) → midnight UTC of that calendar date. */
 const dayOf = (s) => new Date(`${String(s).slice(0, 10)}T00:00:00.000Z`);
-const todayOf = (req) => dayOf(req.query.today || req.body?.today || new Date().toISOString());
+const todayOf = (req) => (req.query.today || req.body?.today ? dayOf(req.query.today || req.body.today) : businessToday());
 const digits = (v) => String(v || '').replace(/\D/g, '');
 const validPhone = (v) => {
   const d = digits(v);
@@ -85,10 +88,8 @@ const deliveryRules = [
   body('driverInfo.vehicleNumber').optional({ values: 'null' }).trim().isLength({ max: 20 }),
   body('charges.deliveryFee').optional({ values: 'falsy' }).isFloat({ min: 0 }).withMessage('Delivery charge cannot be negative'),
   body('paymentMethod').optional().isIn(['Prepaid', 'COD']).withMessage('Payment must be prepaid or cash on delivery'),
-  body('codAmount')
-    .if(body('paymentMethod').equals('COD'))
-    .isFloat({ gt: 0 })
-    .withMessage('Enter the amount to collect on delivery'),
+  // Left blank, the amount to collect is the job's outstanding balance, worked out by the server.
+  body('codAmount').optional({ values: 'falsy' }).isFloat({ gt: 0 }).withMessage('Enter the amount to collect on delivery'),
   body('deliveryNotes').optional({ values: 'null' }).trim().isLength({ max: 1000 }).withMessage('Notes are too long'),
   body('trackingNumber').optional({ values: 'null' }).trim().isLength({ max: 60 })
 ];
@@ -175,6 +176,8 @@ router.get('/', protect, [
     const OPEN = { $in: ['scheduled', 'in_transit'] };
     const viewFilter = {
       today: { status: OPEN, deliveryDate: { $lt: tomorrow } },
+      // The same rule as the Dashboard card (utils/deliveryRules).
+      overdue: overdueFilter(today),
       upcoming: { status: 'scheduled', deliveryDate: { $gte: tomorrow } },
       in_transit: { status: 'in_transit' },
       delivered: { status: 'delivered' },
@@ -183,6 +186,7 @@ router.get('/', protect, [
     };
     const viewSort = {
       today: { deliveryDate: 1, createdAt: 1 },
+      overdue: { deliveryDate: 1, createdAt: 1 },
       upcoming: { deliveryDate: 1, createdAt: 1 },
       in_transit: { dispatchedAt: 1, deliveryDate: 1 },
       delivered: { 'deliveryProof.deliveredAt': -1, updatedAt: -1 },
@@ -203,7 +207,7 @@ router.get('/', protect, [
           $facet: {
             all: count({}),
             today: count(viewFilter.today),
-            overdue: count({ status: OPEN, deliveryDate: { $lt: today } }),
+            overdue: count(overdueFilter(today)),
             upcoming: count(viewFilter.upcoming),
             in_transit: count(viewFilter.in_transit),
             delivered: count(viewFilter.delivered),
@@ -242,7 +246,7 @@ router.get('/', protect, [
 router.get('/stats/summary', protect, async (req, res) => {
   try {
     const scope = await businessFilter(req.user);
-    const today = dayOf(new Date().toISOString());
+    const today = businessToday();
     const monthStart = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 1));
 
     const [totalDeliveries, todayDeliveries, monthlyDeliveries, statusStats, driverStats] = await Promise.all([
@@ -265,6 +269,22 @@ router.get('/stats/summary', protect, async (req, res) => {
   } catch (error) {
     console.error('Get delivery stats error:', error);
     res.status(500).json({ status: 'error', message: 'Server error while fetching delivery statistics' });
+  }
+});
+
+// @route   GET /api/deliveries/payment-info?jobId=
+// @desc    What the customer still owes for a job (for the COD fields of the delivery form)
+router.get('/payment-info', protect, async (req, res) => {
+  try {
+    if (!isId(req.query.jobId)) return fail(res, 400, 'Choose a job');
+    const info = await outstandingForJob(req.query.jobId, orgScope(req.user));
+    if (!info) return notFound(res);
+    const job = await Job.findOne({ _id: req.query.jobId, ...orgScope(req.user) }).select('title orderLines printSpecs').lean();
+    const lines = lineProgress(job || {}, await deliveredSoFar(req.query.jobId));
+    res.json({ status: 'success', data: { ...info, lines, suggestedMethod: info.outstanding > 0 ? 'COD' : 'Prepaid' } });
+  } catch (error) {
+    console.error('Delivery payment info error:', error);
+    res.status(500).json({ status: 'error', message: 'Server error while reading the balance' });
   }
 });
 
@@ -291,8 +311,23 @@ router.post('/', protect, deliveryRules, validate, async (req, res) => {
     const { job, customer, error } = await jobAndCustomer(req.user, req.body.jobId);
     if (error) return fail(res, 404, error);
 
+    // Cash on delivery follows what is actually owed: never "Prepaid" by default
+    // for an unpaid job, and the amount to collect is the outstanding balance.
+    const owed = await outstandingForJob(job._id, orgScope(req.user));
+    const details = detailsFrom(req.body);
+    const warnings = [];
+    if (!req.body.paymentMethod) details.paymentMethod = owed && owed.outstanding > 0 ? 'COD' : 'Prepaid';
+    if (details.paymentMethod === 'COD') {
+      const known = !!owed && owed.total > 0; // a job with no value on record has nothing to compare against
+      if (!(details.codAmount > 0)) details.codAmount = owed?.outstanding || 0;
+      if (!(details.codAmount > 0)) return fail(res, 400, known ? 'Nothing is owed for this job, so there is no amount to collect. Choose Prepaid.' : 'Enter the amount to collect on delivery');
+      if (known && details.codAmount > owed.outstanding + 0.005) return fail(res, 400, `The amount to collect (₹${details.codAmount}) is more than the ₹${owed.outstanding} still owed.`);
+    } else if (owed && owed.outstanding > 0) {
+      warnings.push({ code: 'UNPAID_PREPAID', message: `₹${owed.outstanding} is still unpaid for this job but the delivery is marked Prepaid. It cannot be marked delivered until it is paid or released by an authorised login.` });
+    }
+    if (owed && !owed.invoiced) warnings.push({ code: 'NOT_INVOICED', message: 'This job has no issued invoice yet.' });
     const delivery = await Delivery.createNumbered({
-      ...detailsFrom(req.body),
+      ...details,
       jobId: job._id,
       jobTitle: job.title,
       customerId: customer._id,
@@ -306,7 +341,7 @@ router.post('/', protect, deliveryRules, validate, async (req, res) => {
 
     log(req, delivery, 'Delivery Created', 'create', `Delivery ${delivery.deliveryId} was scheduled for ${delivery.customerName}`);
 
-    res.status(201).json({ status: 'success', message: 'Delivery scheduled', data: { delivery } });
+    res.status(201).json({ status: 'success', message: 'Delivery scheduled', warnings, data: { delivery, payment: owed } });
   } catch (error) {
     if (error.name === 'ValidationError') {
       return fail(res, 400, Object.values(error.errors)[0]?.message || 'Invalid delivery');
@@ -396,6 +431,9 @@ router.put('/:id/status', protect, [
   body('note').optional({ values: 'null' }).trim().isLength({ max: 500 }).withMessage('The note is too long'),
   body('reason').optional({ values: 'null' }).trim().isLength({ max: 300 }).withMessage('The reason is too long'),
   body('receivedBy').optional({ values: 'null' }).trim().isLength({ max: 100 }),
+  body('deliveredItems').optional({ values: 'falsy' }).isArray({ max: 200 }).withMessage('Delivered quantities must be a list'),
+  body('deliveredItems.*.quantity').optional().isFloat({ gt: 0 }).withMessage('Delivered quantity must be above 0'),
+  body('deliveredQuantity').optional({ values: 'falsy' }).isFloat({ gt: 0 }).withMessage('Delivered quantity must be above 0'),
   body('deliveredAt').optional({ values: 'falsy' }).isISO8601().withMessage('Enter when it was delivered'),
   body('deliveryDate').optional({ values: 'falsy' }).matches(DATE_RE).withMessage('Choose the new delivery date').bail().isISO8601().withMessage('Choose the new delivery date'),
   body('deliveryTimeSlot').optional({ values: 'falsy' }).isIn(TIME_SLOTS).withMessage('Choose a time slot from the list'),
@@ -411,6 +449,12 @@ router.put('/:id/status', protect, [
 
     const { status } = req.body;
     const from = delivery.status;
+    // Repeating a delivery confirmation is harmless: answer with the same delivery and re-sync the job.
+    if (from === 'delivered' && status === 'delivered') {
+      await syncJobDelivery(delivery.jobId);
+      await delivery.populate(POPULATE);
+      return res.status(200).json({ status: 'success', replayed: true, message: 'Already delivered', data: { delivery } });
+    }
     if (!NEXT[from].includes(status)) {
       return fail(res, 409, from === status ? `This delivery is already ${STATUS_LABEL[status]}` : `A ${STATUS_LABEL[from]} delivery can't be marked ${STATUS_LABEL[status]}`);
     }
@@ -436,6 +480,42 @@ router.put('/:id/status', protect, [
       if (!receivedBy) return fail(res, 400, 'Enter who received the delivery');
       const deliveredAt = req.body.deliveredAt ? new Date(req.body.deliveredAt) : now;
       if (deliveredAt.getTime() > now.getTime() + 5 * 60e3) return fail(res, 400, "The delivery time can't be in the future");
+      // Unpaid work leaves only with a release by a login allowed to give one, with a reason.
+      const owed = await outstandingForJob(delivery.jobId, orgScope(req.user));
+      if (owed && owed.outstanding > 0.005) {
+        const rel = req.body.releaseUnpaid;
+        if (!rel || !String(rel.reason || '').trim()) {
+          return res.status(409).json({ status: 'error', code: 'UNPAID_DELIVERY', message: `₹${owed.outstanding} is still owed${owed.invoiced ? '' : ' (and the job is not invoiced)'}. Record the payment first, or release the delivery with a reason.`, data: { payment: owed } });
+        }
+        if (!userCan(req.user, 'Delivery: Release Unpaid')) {
+          return res.status(403).json({ status: 'error', code: 'PERMISSION_DENIED', required: 'Delivery: Release Unpaid', message: 'You are not allowed to release an unpaid delivery.' });
+        }
+        delivery.unpaidRelease = { amount: owed.outstanding, reason: String(rel.reason).trim().slice(0, 300), byId: req.user._id, byName: req.user.fullName, at: now };
+      }
+      if (Array.isArray(req.body.deliveredItems) && req.body.deliveredItems.length) {
+        // Per line: each quantity must be above 0 and within what is left on that line.
+        const job = await Job.findById(delivery.jobId).select('title orderLines printSpecs').lean();
+        const progress = lineProgress(job || {}, await deliveredSoFar(delivery.jobId, { excludeId: delivery._id }));
+        const items = [];
+        for (const it of req.body.deliveredItems) {
+          const qty = Number(it.quantity);
+          if (!(qty > 0)) continue;
+          const line = progress.find((l) => l.key === Number(it.key));
+          if (!line) return fail(res, 400, 'That order line does not exist.');
+          if (qty > line.remaining + 1e-9) return fail(res, 409, `Only ${line.remaining} of ${line.ordered} is left to deliver for ${line.description}.`);
+          items.push({ key: line.key, description: line.description, quantity: qty });
+        }
+        if (!items.length) return fail(res, 400, 'Enter a quantity delivered for at least one line.');
+        delivery.deliveredItems = items;
+        delivery.deliveredQuantity = items.reduce((s2, i) => s2 + i.quantity, 0);
+      } else if (req.body.deliveredQuantity !== undefined && req.body.deliveredQuantity !== '') {
+        const job = await Job.findById(delivery.jobId).select('orderLines printSpecs').lean();
+        const ordered = orderedQuantity(job || {});
+        const done = (await deliveredSoFar(delivery.jobId, { excludeId: delivery._id })).reduce((s2, r) => s2 + (Number(r.deliveredQuantity) || ordered), 0);
+        const qty = Number(req.body.deliveredQuantity);
+        if (done + qty > ordered + 1e-9) return fail(res, 409, `Only ${Math.max(ordered - done, 0)} of ${ordered} is left to deliver.`);
+        delivery.deliveredQuantity = qty;
+      }
       delivery.deliveryProof = {
         ...partOf(delivery, 'deliveryProof'),
         receivedBy,
@@ -443,7 +523,7 @@ router.put('/:id/status', protect, [
         deliveredBy: delivery.driverInfo?.name || undefined,
         note
       };
-      historyNote = `Received by ${receivedBy}${note ? ` — ${note}` : ''}`;
+      historyNote = `Received by ${receivedBy}${delivery.deliveredQuantity ? ` · ${delivery.deliveredQuantity} delivered` : ''}${delivery.unpaidRelease && String(delivery.unpaidRelease.at) === String(now) ? ` · released unpaid (₹${delivery.unpaidRelease.amount}): ${delivery.unpaidRelease.reason}` : ''}${note ? ` — ${note}` : ''}`;
     }
 
     if (status === 'failed') {
@@ -483,6 +563,8 @@ router.put('/:id/status', protect, [
     delivery.status = status;
     delivery.history.push(historyEntry(req, status, historyNote));
     await delivery.save();
+    // Job ticket / sales order / dashboard follow the delivery (services/deliverySync.js).
+    await syncJobDelivery(delivery.jobId);
     await delivery.populate(POPULATE);
 
     log(

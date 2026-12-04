@@ -27,6 +27,7 @@ import { draftTotals, lineDraftFromJobItem, lineInput } from "@/components/billi
 import { describeArea, gstByRate, priceLine } from "@/lib/billing";
 import { formatINR } from "@/lib/format";
 import { CustomerSearch, customerIdOf, type CustomerOption } from "@/components/customers/CustomerSearch";
+import { moveFocusOnEnter } from "@/lib/formKeys";
 
 interface JobInvoiceDialogProps {
   children: React.ReactNode;
@@ -156,7 +157,7 @@ export function JobInvoiceDialog({ children, job, onInvoiceGenerated }: JobInvoi
           </DialogDescription>
         </DialogHeader>
 
-        <form onSubmit={handleSubmit} className="space-y-6">
+        <form onSubmit={handleSubmit} onKeyDown={moveFocusOnEnter} className="space-y-6">
           {/* Customer Selection */}
           <div className="space-y-2">
             <Label htmlFor="customer">Customer</Label>

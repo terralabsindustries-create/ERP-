@@ -17,7 +17,7 @@ const ALL = true;
  * starter roles get the change once (utils/upgradePresetRoles.js) without
  * undoing edits the owner made since.
  */
-const PRESET_VERSION = 3;
+const PRESET_VERSION = 4;
 
 const PRESETS = [
   {
@@ -27,9 +27,9 @@ const PRESETS = [
     canViewAllData: true,
     grant: {
       Customers: ['View', 'Create & Edit', 'Export'],
-      Jobs: ['View', 'Create & Edit', 'Change Status'],
+      Jobs: ['View', 'Create & Edit', 'Change Status', 'Billing Hold'],
       Quotations: ['View', 'Create & Edit', 'Send Email', 'Change Status', 'Convert to Invoice'],
-      Invoicing: ['View', 'Create & Edit', 'Send Email', 'Record Payment', 'Download PDF'],
+      Invoicing: ['View', 'Create & Edit', 'Send Email', 'Record Payment', 'Download PDF', 'Approve'],
       Payments: ['View', 'Record Payment'],
       Calendar: ['View', 'Create & Edit'],
       Inventory: ['View', 'Create & Edit', 'Adjust Stock'],
@@ -41,6 +41,10 @@ const PRESETS = [
       'Customer Portal': ALL,
       'Payment Reminders': ['View'],
       Reports: ['View']
+    },
+    upgrades: {
+      // Printing-team bill review and the "do not invoice" hold on jobs.
+      4: { add: { Invoicing: ['Approve'], Jobs: ['Billing Hold'] } }
     }
   },
   {
@@ -73,7 +77,9 @@ const PRESETS = [
         remove: ['Cost & Profit']
       },
       // GST credit and debit notes (routes/creditNotes.js) are an accountant's job.
-      3: { add: { Invoicing: ['Credit & Debit Notes'] } }
+      3: { add: { Invoicing: ['Credit & Debit Notes'] } },
+      // Approving bills in the printing-team review (Invoicing: ALL covers it on new roles).
+      4: { add: { Invoicing: ['Approve'] } }
     }
   },
   {
@@ -94,9 +100,26 @@ const PRESETS = [
     description: 'Pre-press: works on the jobs and proofs assigned to them and logs design time.',
     baseRole: 'staff',
     grant: {
-      Jobs: ['View', 'Change Status'],
+      Jobs: ['View', 'Create & Edit', 'Change Status'],
+      Invoicing: ['View'],
       'Job Proofing': ['View'],
       'Designer Timer': ALL
+    },
+    upgrades: {
+      // Designers edit the job tickets they made and see those jobs' bills (read-only).
+      4: { add: { Jobs: ['Create & Edit'], Invoicing: ['View'] } }
+    }
+  },
+  {
+    name: 'Printing team',
+    description: 'Reviews and approves bills before they go out, records remarks and doubts, and marks work complete for the customer.',
+    baseRole: 'staff',
+    canViewAllData: true,
+    grant: {
+      Jobs: ['View', 'Change Status'],
+      Invoicing: ['View', 'Approve', 'Download PDF'],
+      'Job Proofing': ['View'],
+      Inventory: ['View']
     }
   },
   {

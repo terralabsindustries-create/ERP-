@@ -46,7 +46,13 @@ import {
   Settings,
   AlertTriangle
 } from "lucide-react";
-import apiClient from "@/lib/apiClient";
+import apiClient, { type InvoiceApproval } from "@/lib/apiClient";
+import { useAuth } from "@/contexts/AuthContext";
+import { RemarksPanel } from "@/components/remarks/RemarksPanel";
+import { InvoiceApprovalPanel, APPROVAL_META, approvalOf, useCanApprove } from "./InvoiceApprovalPanel";
+import { InvoicePaymentDialog, type RecordedPaymentReceipt } from "./InvoicePaymentDialog";
+import { DocumentSavedDialog } from "@/components/documents/DocumentSavedDialog";
+import { GST_STATES } from "@/lib/gstStates";
 import { preparePrinting, printOutcomeMessage } from "@/lib/printPdf";
 import { getTemplateBodyText, getTemplateVariableNumbers } from "@/lib/whatsappTemplates";
 import { useToast } from "@/hooks/use-toast";
@@ -75,6 +81,8 @@ interface InvoiceItem {
   cgstAmount?: number;
   sgstAmount?: number;
   igstAmount?: number;
+  /** Entered in inches (stored in feet): shown in inches and sq in. */
+  dimensionUnit?: "ft" | "in" | "m";
 }
 
 interface Invoice {
@@ -106,6 +114,7 @@ interface Invoice {
   designChargeSgstAmount?: number;
   designChargeIgstAmount?: number;
   discountAmount: number;
+  roundOffAmount?: number;
   taxableAmount?: number;
   totalGstAmount: number;
   totalAmount: number;
@@ -119,6 +128,10 @@ interface Invoice {
   noGst?: boolean;
   notes?: string;
   termsAndConditions?: string;
+  placeOfSupply?: string;
+  reverseCharge?: boolean;
+  designChargeSacCode?: string;
+  approval?: InvoiceApproval | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -160,6 +173,14 @@ export function ViewInvoiceDialog({ open, onOpenChange, invoice: listedInvoice, 
   const [templateMapping, setTemplateMapping] = useState<Record<string, string>>({});
   const { toast } = useToast();
   const navigate = useNavigate();
+  const { user, hasPermission } = useAuth();
+  const canApprove = useCanApprove();
+  // "Invoicing: Download PDF" for print and download (the server checks it too).
+  const canPdf = user?.role === "admin" || hasPermission("Invoicing: Download PDF");
+  const canEdit = hasPermission("Invoicing: Create & Edit");
+  const canPay = hasPermission("Payments: Record Payment") || hasPermission("Invoicing: Record Payment");
+  const [paying, setPaying] = useState(false);
+  const [receipt, setReceipt] = useState<RecordedPaymentReceipt | null>(null);
 
   // Bumped after an edit, so the open invoice shows what was just saved.
   const [reloads, setReloads] = useState(0);
@@ -433,6 +454,7 @@ export function ViewInvoiceDialog({ open, onOpenChange, invoice: listedInvoice, 
                 <Badge variant={paymentStatusConfig.variant}>
                   {paymentStatusConfig.label}
                 </Badge>
+                <Badge variant="outline">{APPROVAL_META[approvalOf(invoice)].label}</Badge>
               </div>
             </div>
           </DialogHeader>
@@ -530,15 +552,19 @@ export function ViewInvoiceDialog({ open, onOpenChange, invoice: listedInvoice, 
                     // Older area lines may say "pieces"; they were priced per sq ft.
                     const isArea = item.itemType === 'Square Feet';
                     const unit = isArea && !isAreaUnit(item.unit) ? 'sqft' : item.unit;
-                    const size = sizeLabel({ unit, length: item.length, width: item.width });
+                    const inches = unit === 'sqft' && item.dimensionUnit === 'in';
+                    const size = inches && (item.length || 0) > 0 && (item.width || 0) > 0
+                      ? `${Math.round((item.length || 0) * 12 * 100) / 100} × ${Math.round((item.width || 0) * 12 * 100) / 100} in`
+                      : sizeLabel({ unit, length: item.length, width: item.width });
+                    const areaOf = (sqft: number) => (inches ? `${(Math.round(sqft * 144 * 100) / 100).toLocaleString('en-IN')} sq in (${areaText(sqft, unit)})` : areaText(sqft, unit));
                     const perPiece = item.areaPerPiece || (size ? (item.length || 0) * (item.width || 0) : 0);
                     return (
                       <div key={index} className="border rounded-lg p-4 space-y-2">
                         <div className="flex justify-between items-start">
                           <div>
-                            <h4 className="font-semibold">{item.itemName}</h4>
+                            <h4 className="break-words font-semibold">{item.itemName}</h4>
                             {item.description && (
-                              <p className="text-sm text-muted-foreground">{item.description}</p>
+                              <p className="whitespace-pre-wrap break-words text-sm text-muted-foreground">{item.description}</p>
                             )}
                             {(item.hsnCode || (!invoice.noGst && (item.gstRate || 0) > 0)) && (
                               <p className="text-xs text-muted-foreground">
@@ -551,8 +577,8 @@ export function ViewInvoiceDialog({ open, onOpenChange, invoice: listedInvoice, 
                           <span className="font-semibold">{formatINR(item.totalAmount || 0)}</span>
                         </div>
                         <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-sm text-muted-foreground">
-                          {size && <div>Size: {size} ({areaText(perPiece, unit)} each)</div>}
-                          {isArea && <div>Area: {areaText(item.totalSquareFeet || 0, unit)}</div>}
+                          {size && <div>Size: {size} ({areaOf(perPiece)} each)</div>}
+                          {isArea && <div>Area: {areaOf(item.totalSquareFeet || 0)}</div>}
                           <div>Qty: {item.quantity}{!isArea && item.unit && item.unit !== 'pieces' ? ` ${item.unit}` : ''}</div>
                           <div>
                             Rate: {formatINR(item.unitPrice || 0)}
@@ -588,8 +614,12 @@ export function ViewInvoiceDialog({ open, onOpenChange, invoice: listedInvoice, 
                 {invoice.discountAmount > 0 && (
                   <div className="flex justify-between text-sm">
                     <span className="text-muted-foreground">Discount:</span>
-                    <span className="text-destructive-strong">-{formatINR(invoice.discountAmount)}</span>
+                    <span className="text-destructive-strong">-{formatINR(invoice.discountAmount)}
+</span>
                   </div>
+                )}
+                {!!invoice.roundOffAmount && (
+                  <div className="flex justify-between text-sm"><span className="text-muted-foreground">Round off</span><span>{invoice.roundOffAmount > 0 ? "+" : "-"}{formatINR(Math.abs(invoice.roundOffAmount))}</span></div>
                 )}
                 {(() => {
                   // The tax stored on each line and on the design charge, by rate.
@@ -690,6 +720,18 @@ export function ViewInvoiceDialog({ open, onOpenChange, invoice: listedInvoice, 
               </CardContent>
             </Card>
 
+            {/* Place of supply / reverse charge */}
+            {(invoice.placeOfSupply || invoice.reverseCharge) && (
+              <p className="text-sm text-muted-foreground">
+                {invoice.placeOfSupply && <>Place of supply: <span className="font-medium text-foreground">{invoice.placeOfSupply} – {GST_STATES.find((s) => s.code === invoice.placeOfSupply)?.name || ""}</span></>}
+                {invoice.reverseCharge && <span className="ml-3 font-medium text-foreground">Reverse charge applies</span>}
+              </p>
+            )}
+
+            {/* Printing-team review and internal remarks */}
+            <InvoiceApprovalPanel invoice={invoice} onChanged={() => { setReloads((n) => n + 1); onInvoiceUpdated(); }} />
+            <RemarksPanel entityType="invoice" entityId={invoice._id || invoice.id} />
+
             {/* Notes and Terms */}
             {(invoice.notes || invoice.termsAndConditions) && (
               <Card>
@@ -713,6 +755,7 @@ export function ViewInvoiceDialog({ open, onOpenChange, invoice: listedInvoice, 
 
           <DialogFooter className="flex-col sm:flex-row gap-2">
             <div className="flex flex-1 flex-wrap gap-2">
+              {canPdf && (approvalOf(invoice) === "approved" || canApprove) && (<>
               <Button
                 variant="outline"
                 onClick={handlePrint}
@@ -731,6 +774,8 @@ export function ViewInvoiceDialog({ open, onOpenChange, invoice: listedInvoice, 
                 <Download className="h-4 w-4" />
                 Download PDF
               </Button>
+              </>)}
+              {approvalOf(invoice) === "approved" && (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button variant="outline" disabled={loading || printing} className="gap-2">
@@ -750,7 +795,15 @@ export function ViewInvoiceDialog({ open, onOpenChange, invoice: listedInvoice, 
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
+              )}
+              {/* Direct payment once the bill is approved (the server checks too). */}
+              {canPay && approvalOf(invoice) === "approved" && !["draft", "cancelled", "refunded"].includes(invoice.status) && (invoice.balanceAmount ?? 0) > 0.005 && (
+                <Button variant="outline" className="gap-2" onClick={() => setPaying(true)}>
+                  Record payment
+                </Button>
+              )}
             </div>
+            {canEdit && (
             <div className="flex gap-2">
               <Button
                 variant="default"
@@ -761,9 +814,37 @@ export function ViewInvoiceDialog({ open, onOpenChange, invoice: listedInvoice, 
                 Edit Invoice
               </Button>
             </div>
+            )}
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* Record a payment on this approved bill, then offer its receipt at once. */}
+      <InvoicePaymentDialog
+        invoice={paying ? (invoice as unknown as Parameters<typeof InvoicePaymentDialog>[0]["invoice"]) : null}
+        onOpenChange={(o) => !o && setPaying(false)}
+        onSaved={(payment) => {
+          setPaying(false);
+          setReloads((n) => n + 1);
+          onInvoiceUpdated();
+          if (payment) setReceipt(payment);
+        }}
+      />
+      {receipt && (
+        <DocumentSavedDialog
+          open
+          onOpenChange={(o) => { if (!o) setReceipt(null); }}
+          title="Payment recorded"
+          details={[
+            { label: "Receipt no.", value: (receipt.receiptNumber || receipt.paymentId), mono: true },
+            { label: "Invoice", value: invoice.invoiceNumber, mono: true },
+            { label: "Amount received", value: formatINR(receipt.amount), strong: true }
+          ]}
+          documentKey={receipt._id}
+          documentName={`Receipt ${(receipt.receiptNumber || receipt.paymentId)}`}
+          loadPdf={(signal) => apiClient.getPaymentReceiptPdfFile(receipt._id, (receipt.receiptNumber || receipt.paymentId), signal)}
+        />
+      )}
 
       {/* Email Dialog */}
       <Dialog open={showEmailDialog} onOpenChange={setShowEmailDialog}>

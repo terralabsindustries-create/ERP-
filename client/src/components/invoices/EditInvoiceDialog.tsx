@@ -27,8 +27,10 @@ import { CustomerSearch, customerIdOf, type CustomerOption } from "@/components/
 import { useToast } from "@/hooks/use-toast";
 import { localDate } from "@/lib/format";
 import { BillingTotals } from "@/components/billing/BillingTotals";
+import { GstSupplyFields } from "@/components/billing/GstSupplyFields";
 import { LinePricingFields } from "@/components/billing/LinePricingFields";
 import { draftTotals, gstRateProblem, lineDraftFrom, lineInput, lineProblem, newLineDraft, type LineDraft } from "@/components/billing/lineDraft";
+import { moveFocusOnEnter } from "@/lib/formKeys";
 
 interface InvoiceItem {
   itemName: string;
@@ -64,6 +66,9 @@ interface Invoice {
   totalAmount: number;
   isInterState?: boolean;
   noGst?: boolean;
+  placeOfSupply?: string;
+  reverseCharge?: boolean;
+  designChargeSacCode?: string;
   notes: string;
   termsAndConditions: string;
 }
@@ -100,6 +105,9 @@ export function EditInvoiceDialog({ open, onOpenChange, invoice, onInvoiceUpdate
     designChargeGstRate: "",
     discountAmount: "",
     isInterState: false,
+    placeOfSupply: "",
+    reverseCharge: false,
+    designChargeSacCode: "",
     notes: "",
     termsAndConditions: ""
   });
@@ -125,6 +133,9 @@ export function EditInvoiceDialog({ open, onOpenChange, invoice, onInvoiceUpdate
         designChargeGstRate: invoice.designCharge ? String(invoice.designChargeGstRate ?? 0) : "",
         discountAmount: asText(invoice.discountAmount),
         isInterState: invoice.isInterState === true,
+        placeOfSupply: invoice.placeOfSupply || "",
+        reverseCharge: invoice.reverseCharge === true,
+        designChargeSacCode: invoice.designChargeSacCode || "",
         notes: invoice.notes || "",
         termsAndConditions: invoice.termsAndConditions || ""
       });
@@ -211,6 +222,9 @@ export function EditInvoiceDialog({ open, onOpenChange, invoice, onInvoiceUpdate
         designChargeGstRate: Number(formData.designChargeGstRate) || 0,
         discountAmount: Number(formData.discountAmount) || 0,
         isInterState: formData.isInterState,
+        placeOfSupply: formData.placeOfSupply || "",
+        reverseCharge: formData.reverseCharge,
+        designChargeSacCode: Number(formData.designCharge) > 0 ? formData.designChargeSacCode : "",
         notes: formData.notes,
         termsAndConditions: formData.termsAndConditions
       })) as { invoice?: SavedInvoice } | undefined;
@@ -251,7 +265,7 @@ export function EditInvoiceDialog({ open, onOpenChange, invoice, onInvoiceUpdate
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="space-y-6">
+        <form onSubmit={handleSubmit} onKeyDown={moveFocusOnEnter} className="space-y-6">
           {/* Customer and Job Selection */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="space-y-2">
@@ -430,6 +444,18 @@ export function EditInvoiceDialog({ open, onOpenChange, invoice, onInvoiceUpdate
                 onDiscountChange={(v) => setFormData((prev) => ({ ...prev, discountAmount: v }))}
                 totalLabel="Invoice total"
               />
+              <div className="mt-4 border-t pt-4">
+                <GstSupplyFields
+                  idPrefix="edit-invoice"
+                  placeOfSupply={formData.placeOfSupply}
+                  onPlaceOfSupplyChange={(v) => setFormData((prev) => ({ ...prev, placeOfSupply: v }))}
+                  reverseCharge={formData.reverseCharge}
+                  onReverseChargeChange={(v) => setFormData((prev) => ({ ...prev, reverseCharge: v }))}
+                  designChargeSacCode={formData.designChargeSacCode}
+                  onDesignChargeSacCodeChange={(v) => setFormData((prev) => ({ ...prev, designChargeSacCode: v }))}
+                  showSac={Number(formData.designCharge) > 0}
+                />
+              </div>
             </CardContent>
           </Card>
 

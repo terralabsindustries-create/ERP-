@@ -61,7 +61,7 @@ test('stock adjustments, job status changes and settings changes are logged', as
   const item = await make.stockItem(org.admin, { name: 'Audit paper', quantity: 10, unit: 'sheets' });
   expect((await api('post', `/api/inventory/${item._id}/adjust`, { change: -2, type: 'damage', reason: 'water damage' })).status).toBe(200);
   const job = await make.job(org.admin, cust, { status: 'design_in_progress' });
-  expect((await api('post', `/api/jobs/${job._id}/update-status`, { status: 'quality_check' })).status).toBe(200);
+  expect((await api('post', `/api/jobs/${job._id}/update-status`, { status: 'quotation_approved' })).status).toBe(200);
   expect((await api('put', '/api/settings/company', { companyName: 'Audit Printers' })).status).toBe(200);
   await settle();
   expect((await logged('Inventory Stock Adjusted', { entityId: item._id }))[0]).toMatchObject({ protected: true });

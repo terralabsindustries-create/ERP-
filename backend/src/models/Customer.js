@@ -63,6 +63,8 @@ const customerSchema = new mongoose.Schema({
     type: Number,
     default: 0
   },
+  // Days after the invoice date that this customer's invoices fall due (0 = on receipt). Blank = the business default.
+  paymentTermsDays: { type: Number, min: 0, max: 365 },
   outstandingBalance: {
     type: Number,
     default: 0
@@ -180,5 +182,17 @@ customerSchema.methods.updateStats = async function() {
 
   return this.save();
 };
+
+// Whatever path saves a customer (form, API, import), a GSTIN being set or changed must be valid.
+// Records that are not changing their GSTIN are never re-judged, so old data still saves.
+customerSchema.pre('validate', function (next) {
+  if (this.isModified('gstNumber') && this.gstNumber) {
+    const { gstinError, normalizeGstin } = require('../utils/gstin');
+    this.gstNumber = normalizeGstin(this.gstNumber);
+    const message = gstinError(this.gstNumber);
+    if (message) this.invalidate('gstNumber', message);
+  }
+  next();
+});
 
 module.exports = mongoose.model('Customer', customerSchema);

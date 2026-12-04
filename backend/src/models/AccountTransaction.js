@@ -287,6 +287,8 @@ accountTransactionSchema.pre('save', async function (next) {
 const legsBy = (own, destination) => ({
   $switch: {
     branches: [
+      // An opening balance with direction 'out' is a debit (an overdrawn bank account opening).
+      { case: { $and: [{ $eq: ['$transactionType', 'opening_balance'] }, { $eq: ['$adjustmentDirection', 'out'] }] }, then: [{ account: own, credit: 0, debit: '$amount' }] },
       { case: { $in: ['$transactionType', ['income', 'opening_balance']] }, then: [{ account: own, credit: '$amount', debit: 0 }] },
       { case: { $eq: ['$transactionType', 'expense'] }, then: [{ account: own, credit: 0, debit: '$amount' }] },
       {

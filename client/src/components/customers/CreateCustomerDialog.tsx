@@ -27,32 +27,42 @@ export function CreateCustomerDialog({ open, onOpenChange, onCustomerCreated }: 
     customerType: "Walk-in",
     gstNumber: "",
     state: "",
+    paymentTermsDays: "",
     notes: ""
   });
   const [loading, setLoading] = useState(false);
+  // Every problem is shown beside its field at once, and what was typed is kept.
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [formError, setFormError] = useState<string | null>(null);
   const { toast } = useToast();
+  const clear = (k: string) => setErrors((e) => { if (!e[k]) return e; const { [k]: _gone, ...rest } = e; return rest; });
+
+  const validate = () => {
+    const e: Record<string, string> = {};
+    if (!formData.name.trim()) e.name = "Customer name is required";
+    if (formData.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(formData.email.trim())) e.email = "Enter a valid email address";
+    if (formData.phone && !/^\+?[\d\s()-]{7,20}$/.test(formData.phone.trim())) e.phone = "Enter a valid phone number";
+    const g = gstinError(formData.gstNumber);
+    if (g) e.gstNumber = g;
+    if (formData.paymentTermsDays !== "" && !(Number.isInteger(Number(formData.paymentTermsDays)) && Number(formData.paymentTermsDays) >= 0 && Number(formData.paymentTermsDays) <= 365)) e.paymentTermsDays = "Enter 0 to 365 days";
+    return e;
+  };
+  const stateWarning = (() => {
+    const fromGstin = stateFromGstin(formData.gstNumber);
+    return fromGstin && formData.state && fromGstin !== formData.state ? `The GSTIN is registered in ${fromGstin}, but the state is ${formData.state}. Check both.` : null;
+  })();
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const gstProblem = gstinError(formData.gstNumber);
-    if (gstProblem) {
-      toast({ title: "Invalid GST number", description: gstProblem, variant: "destructive" });
-      return;
-    }
-
-
-    if (!formData.name) {
-      toast({
-        title: "Invalid Input",
-        description: "Customer name is required",
-        variant: "destructive",
-      });
-      return;
-    }
+    setFormError(null);
+    const found = validate();
+    setErrors(found);
+    const first = ["name", "email", "phone", "gstNumber", "paymentTermsDays"].find((k) => found[k]);
+    if (first) { document.getElementById(first)?.focus(); return; }
 
     setLoading(true);
     try {
-      const response: any = await apiClient.createCustomer({ ...formData, gstNumber: normalizeGstin(formData.gstNumber) });
+      const response: any = await apiClient.createCustomer({ ...formData, gstNumber: normalizeGstin(formData.gstNumber), paymentTermsDays: formData.paymentTermsDays === "" ? undefined : Number(formData.paymentTermsDays) });
 
       toast({
         title: "Customer Created",
@@ -71,9 +81,11 @@ export function CreateCustomerDialog({ open, onOpenChange, onCustomerCreated }: 
         address: "",
         customerType: "Walk-in",
         gstNumber: "",
-    state: "",
+        state: "",
+        paymentTermsDays: "",
         notes: ""
       });
+      setErrors({});
     } catch (error) {
       console.error('Error creating customer:', error);
 
@@ -82,11 +94,7 @@ export function CreateCustomerDialog({ open, onOpenChange, onCustomerCreated }: 
         (typeof error === 'string' ? error : null) ||
         "Failed to create customer";
 
-      toast({
-        title: "Error",
-        description: errorMessage,
-        variant: "destructive",
-      });
+      setFormError(errorMessage);
     } finally {
       setLoading(false);
     }
@@ -102,7 +110,8 @@ export function CreateCustomerDialog({ open, onOpenChange, onCustomerCreated }: 
           </DialogDescription>
         </DialogHeader>
 
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form onSubmit={handleSubmit} className="space-y-4" noValidate>
+          {formError && <p className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive" role="alert">{formError}</p>}
           <CustomerTypePicker value={formData.customerType} onChange={(customerType) => setFormData(prev => ({ ...prev, customerType }))} />
 
           <div className="space-y-2">
@@ -110,9 +119,11 @@ export function CreateCustomerDialog({ open, onOpenChange, onCustomerCreated }: 
             <Input
               id="name"
               value={formData.name}
-              onChange={(e) => setFormData(prev => ({ ...prev, name: e.target.value }))}
+              onChange={(e) => { setFormData(prev => ({ ...prev, name: e.target.value })); clear("name"); }}
               placeholder="Enter customer name"
+              aria-invalid={!!errors.name}
             />
+            {errors.name && <p className="text-xs text-destructive" role="alert">{errors.name}</p>}
           </div>
 
           <div className="space-y-2">
@@ -121,9 +132,11 @@ export function CreateCustomerDialog({ open, onOpenChange, onCustomerCreated }: 
               id="email"
               type="email"
               value={formData.email}
-              onChange={(e) => setFormData(prev => ({ ...prev, email: e.target.value }))}
+              onChange={(e) => { setFormData(prev => ({ ...prev, email: e.target.value })); clear("email"); }}
               placeholder="Enter email address (optional)"
+              aria-invalid={!!errors.email}
             />
+            {errors.email && <p className="text-xs text-destructive" role="alert">{errors.email}</p>}
           </div>
 
           <div className="space-y-2">
@@ -131,9 +144,11 @@ export function CreateCustomerDialog({ open, onOpenChange, onCustomerCreated }: 
             <Input
               id="phone"
               value={formData.phone}
-              onChange={(e) => setFormData(prev => ({ ...prev, phone: e.target.value }))}
+              onChange={(e) => { setFormData(prev => ({ ...prev, phone: e.target.value })); clear("phone"); }}
               placeholder="Enter phone number"
+              aria-invalid={!!errors.phone}
             />
+            {errors.phone && <p className="text-xs text-destructive" role="alert">{errors.phone}</p>}
           </div>
 
           <div className="space-y-2">
@@ -167,8 +182,8 @@ export function CreateCustomerDialog({ open, onOpenChange, onCustomerCreated }: 
               maxLength={15}
               aria-invalid={!!gstinError(formData.gstNumber)}
             />
-            {gstinError(formData.gstNumber) && (
-              <p className="text-xs text-destructive" role="alert">{gstinError(formData.gstNumber)}</p>
+            {(errors.gstNumber || gstinError(formData.gstNumber)) && (
+              <p className="text-xs text-destructive" role="alert">{errors.gstNumber || gstinError(formData.gstNumber)}</p>
             )}
           </div>
 
@@ -183,6 +198,23 @@ export function CreateCustomerDialog({ open, onOpenChange, onCustomerCreated }: 
               <option value="">Select state (sets CGST+SGST or IGST)</option>
               {GST_STATES.map((st) => <option key={st.code} value={st.name}>{st.name}</option>)}
             </select>
+          </div>
+
+          {stateWarning && <p className="text-xs text-amber-600" role="status">{stateWarning}</p>}
+
+          <div className="space-y-2">
+            <Label htmlFor="paymentTermsDays">Payment terms (days)</Label>
+            <Input
+              id="paymentTermsDays"
+              type="number"
+              min={0}
+              max={365}
+              value={formData.paymentTermsDays}
+              onChange={(e) => { setFormData(prev => ({ ...prev, paymentTermsDays: e.target.value })); clear("paymentTermsDays"); }}
+              placeholder="Blank = business default (30). 0 = due on receipt"
+              aria-invalid={!!errors.paymentTermsDays}
+            />
+            {errors.paymentTermsDays && <p className="text-xs text-destructive" role="alert">{errors.paymentTermsDays}</p>}
           </div>
 
           <div className="space-y-2">

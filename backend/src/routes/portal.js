@@ -13,6 +13,7 @@ const Customer = require('../models/Customer');
 const User = require('../models/User');
 const Job = require('../models/Job');
 const Invoice = require('../models/Invoice');
+const { RELEASED } = require('../utils/invoiceApproval');
 const Delivery = require('../models/Delivery');
 const ActivityLog = require('../models/ActivityLog');
 const { protect } = require('../middleware/auth');
@@ -350,7 +351,8 @@ router.get('/orders', portalSession, async (req, res) => {
 router.get('/invoices', portalSession, async (req, res) => {
   try {
     const { limit, skip, page } = pageArgs(req);
-    const filter = { ...mine(req), status: { $nin: ['draft', 'cancelled'] } };
+    // Bills the printing team has not approved are not shown to the customer.
+    const filter = { ...mine(req), status: { $nin: ['draft', 'cancelled'] }, ...RELEASED };
     const [invoices, total] = await Promise.all([
       Invoice.find(filter)
         .select('invoiceNumber invoiceDate dueDate totalAmount paidAmount balanceAmount paymentStatus status jobTitle items.itemName items.quantity items.unit items.unitPrice items.totalAmount items.length items.width items.totalSquareFeet designCharge discountAmount totalGstAmount')
@@ -475,10 +477,10 @@ router.get('/stats/summary', portalSession, async (req, res) => {
     const [totalOrders, openOrders, totalInvoices, unpaidInvoices, outstanding, totalFiles] = await Promise.all([
       Job.countDocuments(own),
       Job.countDocuments({ ...own, status: { $nin: ['completed', 'delivered', 'cancelled'] } }),
-      Invoice.countDocuments({ ...own, status: { $nin: ['draft', 'cancelled'] } }),
-      Invoice.countDocuments({ ...own, status: { $nin: ['draft', 'cancelled'] }, paymentStatus: { $ne: 'paid' } }),
+      Invoice.countDocuments({ ...own, status: { $nin: ['draft', 'cancelled'] }, ...RELEASED }),
+      Invoice.countDocuments({ ...own, status: { $nin: ['draft', 'cancelled'] }, paymentStatus: { $ne: 'paid' }, ...RELEASED }),
       Invoice.aggregate([
-        { $match: { customerId: new mongoose.Types.ObjectId(String(own.customerId)), status: { $nin: ['draft', 'cancelled'] } } },
+        { $match: { customerId: new mongoose.Types.ObjectId(String(own.customerId)), status: { $nin: ['draft', 'cancelled'] }, ...RELEASED } },
         { $group: { _id: null, total: { $sum: '$balanceAmount' } } }
       ]),
       CustomerFile.countDocuments(own)

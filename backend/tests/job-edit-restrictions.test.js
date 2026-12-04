@@ -2,6 +2,7 @@
 const request = require('supertest');
 const app = require('../src/app');
 const Inventory = require('../src/models/Inventory');
+const Job = require('../src/models/Job');
 const { connectTestDb, disconnectTestDb } = require('./helpers/db');
 const { createOrg, auth } = require('./helpers/fixtures');
 const make = require('./helpers/factories');
@@ -59,7 +60,8 @@ test('once invoiced, billed fields are locked but priority, date and instruction
 
 test('a cancelled job cannot be edited', async () => {
   const job = await newJob();
-  await api('put', `/api/jobs/${job._id}`, { ...base(), status: 'cancelled' });
+  // Set directly: moving a job to a status through the API has its own rules (e.g. proof approval) that this test is not about.
+  await Job.updateOne({ _id: job._id }, { $set: { status: 'cancelled' } });
   const res = await put(job, { priority: 'low' });
   expect(res.status).toBe(409);
   expect(res.body.code).toBe('JOB_CANCELLED');
@@ -67,7 +69,7 @@ test('a cancelled job cannot be edited', async () => {
 
 test('a completed job locks billed fields', async () => {
   const job = await newJob();
-  await api('put', `/api/jobs/${job._id}`, { ...base(), status: 'completed' });
+  await Job.updateOne({ _id: job._id }, { $set: { status: 'completed' } });
   const res = await put(job, { estimatedCost: 1 });
   expect(res.status).toBe(409);
   expect(res.body.code).toBe('JOB_FINISHED');

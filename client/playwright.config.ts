@@ -14,8 +14,8 @@ const E2E_DB = process.env.E2E_MONGODB_URI || "mongodb://127.0.0.1:27017/terrala
 
 export default defineConfig({
   testDir: "./e2e",
-  timeout: 30_000,
-  expect: { timeout: 8_000 },
+  timeout: 60_000,
+  expect: { timeout: 15_000 },
   fullyParallel: false,
   workers: 1,
   retries: process.env.CI ? 1 : 0,

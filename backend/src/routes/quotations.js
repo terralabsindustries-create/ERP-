@@ -388,6 +388,11 @@ router.post('/:id/convert-to-invoice', protect, requirePermission('Quotations: C
     if (!customer) {
       return res.status(400).json({ status: 'error', message: 'The customer on this quotation no longer exists' });
     }
+    // Its job ticket may be marked "Not billed – do not invoice".
+    if (quotation.jobId) {
+      const hold = await require('../utils/jobBillingHold').billingHoldProblem(req.user, quotation.jobId);
+      if (hold) return res.status(409).json(hold);
+    }
 
     // Claim the quotation atomically. Only one request can hold the claim, so
     // two simultaneous conversions cannot both raise an invoice. A claim older
@@ -452,7 +457,8 @@ router.post('/:id/convert-to-invoice', protect, requirePermission('Quotations: C
       noGst: false,
       notes: quotation.notes || '',
       termsAndConditions: quotation.terms_conditions || '',
-      userId: req.user._id
+      userId: req.user._id,
+      approval: require('../utils/invoiceApproval').initialApproval(req.user)
     };
     if (req.user.dataScope) invoiceData.dataScope = req.user.dataScope;
 
@@ -539,8 +545,8 @@ router.post('/:id/send-email', protect, requirePermission('Quotations: Send Emai
     const tax = round2(quotation.tax_amount || 0);
 
     const itemsRows = quotation.items.map(item => {
-      const size = sizeLabel(item);
-      const sizeText = size ? `${size} (${areaLabel(item.area_per_piece, item.unit)} each, ${areaLabel(item.total_area, item.unit)} in all)` : '';
+      const size = sizeLabel({ unit: item.unit, length: item.length, width: item.width, dimensionUnit: item.dimension_unit });
+      const sizeText = size ? `${size} (${areaLabel(item.area_per_piece, item.unit, item.dimension_unit)} each, ${areaLabel(item.total_area, item.unit, item.dimension_unit)} in all)` : '';
       // A line keeps its tax inside total_amount; show the line before tax.
       const lineAmount = round2((item.total_amount || 0) - (item.tax_amount || 0));
       return `

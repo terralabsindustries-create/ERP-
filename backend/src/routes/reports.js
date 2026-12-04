@@ -189,7 +189,11 @@ function reportCsv(report, notes) {
   for view-all logins; older No GST bills only with that permission).
   Quotations are business-wide, as on the Quotations page.
 */
-const REPORT_TZ = process.env.REPORT_TIMEZONE || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+// Months are India's (the business's), not the server's: the API runs in UTC,
+// and a bill raised just after midnight on the 1st belongs to that month — as
+// in the design-charge export (services/designChargeExport.js). REPORT_TIMEZONE
+// overrides it for a business elsewhere.
+const REPORT_TZ = process.env.REPORT_TIMEZONE || 'Asia/Kolkata';
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 const legacyDesignLines = {
@@ -529,6 +533,34 @@ router.get('/design-charges', protect, requirePermission('Reports'), [
   } catch (error) {
     console.error('Design charge report error:', error);
     res.status(500).json({ status: 'error', message: 'Server error while building the design charge report' });
+  }
+});
+
+// @route   GET /api/reports/design-charges/export?year=YYYY[&month=MM]&format=xlsx|csv|pdf
+// @desc    Design charges bill by bill for a month or a year (services/designChargeExport.js)
+// @access  Private (Reports: Export)
+router.get('/design-charges/export', protect, requirePermission('Reports: Export'), [
+  query('year').isInt({ min: 2000, max: 2100 }).withMessage('Year must look like 2026').toInt(),
+  query('month').optional({ values: 'falsy' }).isInt({ min: 1, max: 12 }).withMessage('Month is 1 to 12').toInt(),
+  query('format').optional().isIn(['xlsx', 'csv', 'pdf']).withMessage('Format is xlsx, csv or pdf')
+], async (req, res) => {
+  try {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) return res.status(400).json({ status: 'error', message: errors.array()[0].msg });
+    const exporter = require('../services/designChargeExport');
+    const data = await exporter.designChargeRows(invoiceDesignScope(req.user), { year: req.query.year, month: req.query.month || undefined });
+    const base = `Design_charges_${req.query.month ? `${req.query.year}-${String(req.query.month).padStart(2, '0')}` : req.query.year}`;
+    const format = req.query.format || 'xlsx';
+    if (format === 'csv') return exporter.writeCsv(res, data, base);
+    if (format === 'pdf') {
+      const { getCompanyInfo } = require('./invoices');
+      const info = await getCompanyInfo(req.user).catch(() => null);
+      return exporter.writePdf(res, data, base, info?.isConfigured ? info : { name: req.user.companyName || '' });
+    }
+    return await exporter.writeXlsx(res, data, base);
+  } catch (error) {
+    console.error('Design charge export error:', error);
+    if (!res.headersSent) res.status(500).json({ status: 'error', message: 'Could not prepare the design charge export' });
   }
 });
 

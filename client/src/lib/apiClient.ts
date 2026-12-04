@@ -1,4 +1,5 @@
 import { printPdf, saveFile, type PdfFile, type PrintOutcome } from "./printPdf";
+import { emitDataChanged } from './dataEvents';
 
 // In the Electron app the backend runs on this machine on a port picked at
 // startup, so the preload hands us the address. In a browser `serpyDesktop` does
@@ -161,8 +162,12 @@ class ApiClient {
         err.details = (data as any).details;
         err.stockCheck = (data as any).stockCheck;
         err.code = (data as any).code;
+        err.fieldErrors = Array.isArray((data as any).errors) ? (data as any).errors : undefined;
         throw err;
       }
+
+      // Anything that changed data tells mounted screens to refresh (lib/dataEvents.ts).
+      if (options.method && options.method !== 'GET' && !endpoint.startsWith('/auth/')) emitDataChanged(endpoint);
 
       // If the API returns data directly, return it
       // For auth endpoints, return the full response to preserve token
@@ -413,8 +418,11 @@ class ApiClient {
     return this.delete(`/jobs/${id}`);
   }
 
-  async updateJobStatus(id: string, status: string, remarks?: string) {
-    return this.post(`/jobs/${id}/update-status`, { status, remarks });
+  async updateJobStatus(id: string, status: string, remarks?: string, exemption?: { reason: string }) {
+    return this.post(`/jobs/${id}/update-status`, { status, remarks, ...(exemption ? { skipProof: true, skipProofReason: exemption.reason } : {}) });
+  }
+  async getJobProofStatus(id: string) {
+    return this.get<JobProofStatus>(`/jobs/${id}/proof-status`);
   }
 
   async assignJob(id: string, operatorId: string, operatorName: string) {
@@ -894,6 +902,65 @@ class ApiClient {
     return printPdf(() => this.getPaymentReceiptPdfFile(id, receiptNumber));
   }
 
+  // ---- Printing-team bill review (backend routes/invoiceApprovals.js)
+  getApprovalQueue(params: { status?: 'pending' | 'rejected' | 'approved'; search?: string; page?: number; limit?: number }) {
+    return this.get<{ invoices: ApprovalQueueRow[]; pagination: { page: number; limit: number; total: number } }>('/invoice-approvals/queue', params);
+  }
+  approveInvoice(id: string, note?: string) {
+    return this.post<{ approval: InvoiceApproval }>(`/invoice-approvals/${id}/approve`, { note });
+  }
+  rejectInvoice(id: string, reason: string) {
+    return this.post<{ approval: InvoiceApproval }>(`/invoice-approvals/${id}/reject`, { reason });
+  }
+  reopenInvoice(id: string, reason: string) {
+    return this.post<{ approval: InvoiceApproval }>(`/invoice-approvals/${id}/reopen`, { reason });
+  }
+  getApprovalHistory(id: string) {
+    return this.get<{ invoiceNumber: string; status: ApprovalStatus; approval: InvoiceApproval | null }>(`/invoice-approvals/${id}/history`);
+  }
+  getApprovalStats(params?: { from?: string; to?: string }) {
+    return this.get<ApprovalCounts>('/invoice-approvals/stats', params);
+  }
+  getMyBillCounts(params?: { from?: string; to?: string }) {
+    return this.get<ApprovalCounts>('/invoice-approvals/mine', params);
+  }
+
+  // ---- Remarks on jobs and bills (backend routes/remarks.js)
+  getRemarks(entityType: 'job' | 'invoice', entityId: string, includeJob = false) {
+    return this.get<{ remarks: RemarkRecord[]; canWrite: boolean }>('/remarks', { entityType, entityId, includeJob: includeJob ? '1' : undefined });
+  }
+  addRemark(data: { entityType: 'job' | 'invoice'; entityId: string; kind: RemarkKind; text: string }) {
+    return this.post<{ remark: RemarkRecord }>('/remarks', data);
+  }
+  resolveRemark(id: string, resolved: boolean) {
+    return this.patch<{ remark: RemarkRecord }>(`/remarks/${id}`, { resolved });
+  }
+
+  // ---- Job tickets: print, billing hold, customer notification
+  getJobTicketPdfFile(id: string, title?: string, opts: { prices?: boolean } = {}): Promise<PdfFile> {
+    return this.fetchPdfFile(`/jobs/${id}/pdf${opts.prices === false ? '?prices=0' : ''}`, `Job_ticket_${(title || id).replace(/[^\w-]+/g, '_')}.pdf`, 'job ticket');
+  }
+  async downloadJobTicketPDF(id: string, title?: string, opts: { prices?: boolean } = {}) {
+    saveFile(await this.getJobTicketPdfFile(id, title, opts));
+  }
+  printJobTicketPDF(id: string, title?: string, opts: { prices?: boolean } = {}): Promise<PrintOutcome> {
+    return printPdf(() => this.getJobTicketPdfFile(id, title, opts));
+  }
+  setJobBillingHold(id: string, hold: boolean, reason?: string) {
+    return this.post<{ billingHold: JobBillingHold }>(`/jobs/${id}/billing-hold`, { hold, reason });
+  }
+  notifyJobReady(id: string, channels: ('whatsapp' | 'email')[], message?: string) {
+    return this.post<{ results: Record<string, { status: 'sent' | 'not_configured' | 'no_contact' | 'failed'; message?: string }> }>(`/jobs/${id}/notify-ready`, { channels, message });
+  }
+
+  // ---- End-of-day collection verification (backend routes/paymentAccounts.js)
+  verifyCollectionDay(accountId: string, data: { day: string; counted: number; note: string; adjust?: boolean }) {
+    return this.post<{ verification: CollectionVerificationRecord }>(`/payment-accounts/${accountId}/verify-day`, data);
+  }
+  getCollectionVerifications(params: { from?: string; to?: string; accountId?: string }) {
+    return this.get<{ verifications: CollectionVerificationRecord[] }>('/payment-accounts/verifications', params);
+  }
+
   // Payment Management
   async getPayments(params?: any) {
     const queryString = params ? '?' + new URLSearchParams(params).toString() : '';
@@ -1019,7 +1086,14 @@ class ApiClient {
   }
 
   async createInvoice(data: any) {
-    return this.post('/invoices', data);
+    // An idempotency key (one per form submission) makes a repeated submit
+    // — a double click or Enter pressed twice — return the same invoice.
+    const { idempotencyKey, ...body } = data || {};
+    return this.request('/invoices', {
+      method: 'POST',
+      body: JSON.stringify(body),
+      headers: idempotencyKey ? { 'Idempotency-Key': String(idempotencyKey) } : undefined,
+    });
   }
 
   async updateInvoice(id: string, data: any) {
@@ -1881,8 +1955,68 @@ class ApiClient {
   }
 }
 
+export type ApprovalStatus = 'pending' | 'approved' | 'rejected';
+export interface InvoiceApproval {
+  status?: ApprovalStatus;
+  decidedByName?: string;
+  decidedAt?: string;
+  note?: string;
+  legacy?: boolean;
+  history?: { action: string; byName?: string; at: string; note?: string }[];
+}
+export interface ApprovalQueueRow {
+  _id: string;
+  invoiceNumber: string;
+  customerName?: string;
+  jobTitle?: string;
+  invoiceDate?: string;
+  totalAmount: number;
+  status: string;
+  paymentStatus?: string;
+  approval?: InvoiceApproval;
+  userId?: { fullName?: string } | string;
+  createdAt: string;
+}
+export interface ApprovalCounts { generated: number; approved: number; pending: number; rejected: number }
+export type RemarkKind = 'remark' | 'doubt' | 'edit';
+export interface RemarkRecord {
+  _id: string;
+  entityType: 'job' | 'invoice';
+  entityId: string;
+  kind: RemarkKind;
+  text: string;
+  authorName?: string;
+  authorId: string;
+  resolved: boolean;
+  resolvedByName?: string;
+  resolvedAt?: string;
+  createdAt: string;
+}
+export interface JobBillingHold { active?: boolean; reason?: string; setByName?: string; setAt?: string; clearedByName?: string; clearedAt?: string }
+export interface CollectionVerificationRecord {
+  _id: string;
+  paymentAccountId: string;
+  accountName: string;
+  accountKind?: string;
+  day: string;
+  expected: number;
+  counted: number;
+  variance: number;
+  note: string;
+  adjustmentEntryId?: string;
+  verifiedByName?: string;
+  verifiedAt: string;
+}
+
 // Create singleton instance
 const apiClient = new ApiClient();
 
 export default apiClient;
 export type { ApiResponse };
+
+export interface JobProofStatus {
+  proof: { exists: boolean; proofId: string | null; proofNumber: string | null; status: string | null; version: number | null; hasArtwork: boolean; approved: boolean; approvedAt: string | null; approvedByName: string | null; reason: string | null };
+  exemption: { reason: string; byName?: string; at?: string } | null;
+  canExempt: boolean;
+  gateApplies: boolean;
+}

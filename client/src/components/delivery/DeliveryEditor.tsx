@@ -201,6 +201,7 @@ export function DeliveryEditor({
   };
 
   /** Fill the customer's details, address and the job's items in once a job is picked. */
+  const [owed, setOwed] = useState<number | null>(null);
   const pickJob = async (jobId: string) => {
     const j = jobs.find((x) => x._id === jobId);
     setForm((f) => ({ ...f, jobId }));
@@ -211,6 +212,12 @@ export function DeliveryEditor({
       ? j.items.map((i) => ({ description: i.itemName, quantity: String(Math.max(1, Math.round(Number(i.quantity) || 1))) }))
       : [{ description: j.title, quantity: String(Math.max(1, j.printSpecs?.quantity || 1)) }];
     setForm((f) => ({ ...f, jobId, items, priority: j.priority || f.priority, contactName: c?.name || f.contactName, contactPhone: c?.phone || f.contactPhone }));
+    // What is owed for the job decides the payment: an unpaid job is cash on delivery for the
+    // outstanding amount, never "Prepaid" by default (the server works the figure out).
+    deliveriesApi.paymentInfo(jobId).then((info) => {
+      setOwed(info.outstanding);
+      setForm((f) => (f.jobId !== jobId ? f : { ...f, paymentMethod: info.outstanding > 0 ? "COD" : "Prepaid", codAmount: info.outstanding > 0 ? String(info.outstanding) : "" }));
+    }).catch(() => setOwed(null));
     if (!c?._id) return;
     setPrefilling(true);
     try {
@@ -479,6 +486,11 @@ export function DeliveryEditor({
               </SelectContent>
             </Select>
           </Field>
+          {owed !== null && (
+            <p className="col-span-2 text-xs text-muted-foreground sm:col-span-3" role="status" data-testid="owed-note">
+              {owed > 0 ? `${formatINR(owed)} is still owed for this job, so it is set to cash on delivery for that amount.` : "Nothing is owed for this job."}
+            </p>
+          )}
           {form.paymentMethod === "COD" && (
             <Field label="Collect on delivery (₹)" htmlFor="dl-cod" error={errors.codAmount} hint={Number(form.codAmount) > 0 ? `Driver collects ${formatINR(Number(form.codAmount))}` : undefined} className="col-span-2 sm:col-span-1">
               <Input id="dl-cod" type="number" inputMode="decimal" min={0} step="0.01" value={form.codAmount} onChange={(e) => set("codAmount", e.target.value)} className="num" aria-invalid={!!errors.codAmount} />

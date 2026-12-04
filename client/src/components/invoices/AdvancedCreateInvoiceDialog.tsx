@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { MAX_SUGGESTIONS, SuggestionPopover } from "@/components/ui/suggestion-popover";
+import { matchItems, SuggestionPopover } from "@/components/ui/suggestion-popover";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
@@ -15,6 +15,7 @@ import { CreateCustomerDialog } from "@/components/customers/CreateCustomerDialo
 import { CustomerSearch, customerIdOf, useCustomerRecord, type CustomerOption } from "@/components/customers/CustomerSearch";
 import { QuickCreateJobDialog } from "@/components/jobs/QuickCreateJobDialog";
 import { BillingTotals } from "@/components/billing/BillingTotals";
+import { GstSupplyFields } from "@/components/billing/GstSupplyFields";
 import { LinePricingFields } from "@/components/billing/LinePricingFields";
 import { DEFAULT_GST_RATE, draftTotals, gstRateProblem, lineDraftFromJobItem, lineInput, lineProblem, newLineDraft, type LineDraft } from "@/components/billing/lineDraft";
 import { useHsnGstRates, pickedGstRate } from "@/components/billing/useHsnGstRates";
@@ -24,6 +25,7 @@ import { isAreaUnit } from "@/lib/billing";
 import { localDate } from "@/lib/format";
 import { InvoiceSavedDialog, savedInvoiceId, type SavedInvoice } from "@/components/invoices/InvoiceSavedDialog";
 import { ConfirmDialog } from "@/components/data/ConfirmDialog";
+import { moveFocusOnEnter } from "@/lib/formKeys";
 
 interface AdvancedCreateInvoiceDialogProps {
   open: boolean;
@@ -68,17 +70,23 @@ export function AdvancedCreateInvoiceDialog({
     customerId: "",
     jobId: "",
     invoiceDate: localDate(),
-    dueDate: getDefaultDueDate(),
+    dueDate: "", // blank = worked out by the server from the customer's payment terms
     items: [] as LineDraft[],
     // Typed text, so the fields can be cleared.
     designCharge: "",
     designChargeGstRate: DEFAULT_GST_RATE,
     discountAmount: "",
     isInterState: false,
+    placeOfSupply: "",
+    reverseCharge: false,
+    designChargeSacCode: "",
     notes: "",
     termsAndConditions: ""
   });
   const [formData, setFormData] = useState(emptyForm);
+  // One key per invoice being written: a repeated submit (double click, a
+  // retried request) returns the same invoice instead of a second one.
+  const idempotencyKey = useRef(crypto.randomUUID());
   // The customer shown read-only when the invoice is for a preselected job.
   const fixedCustomer = useCustomerRecord(preselectedJob ? formData.customerId : "", [customer, preselectedCustomer, preselectedJob?.customerId]);
   const nextKey = useRef(1);
@@ -145,10 +153,11 @@ export function AdvancedCreateInvoiceDialog({
         jobId: preselectedJob.id || preselectedJob._id || "",
         // A job without a due date must not blank out the field — the invoice
         // falls back to the same 30-day default it starts with.
-        dueDate: formatDateForInput(preselectedJob.dueDate) || getDefaultDueDate(),
+        dueDate: "", // a job's production due date is not the invoice due date
         items,
         designCharge: preselectedJob.designCharge?.amount ? String(preselectedJob.designCharge.amount) : "",
-        designChargeGstRate: preselectedJob.designCharge?.amount ? String(preselectedJob.designCharge.gstRate ?? "") : ""
+        designChargeGstRate: preselectedJob.designCharge?.amount ? String(preselectedJob.designCharge.gstRate ?? "") : "",
+        designChargeSacCode: preselectedJob.designCharge?.amount ? String(preselectedJob.designCharge.sacCode || "") : ""
       };
 
       console.log('🔍 AdvancedCreateInvoiceDialog - pre-filled from job:', newFormData.jobId, 'items:', items.length);
@@ -202,7 +211,8 @@ export function AdvancedCreateInvoiceDialog({
       customerId: customerId || prev.customerId,
       items: hasOwnLines || !jobLines.length ? prev.items : jobLines,
       designCharge: takeDesign ? String(job.designCharge.amount) : prev.designCharge,
-      designChargeGstRate: takeDesign ? String(job.designCharge.gstRate ?? "") : prev.designChargeGstRate
+      designChargeGstRate: takeDesign ? String(job.designCharge.gstRate ?? "") : prev.designChargeGstRate,
+      designChargeSacCode: takeDesign ? String(job.designCharge.sacCode || "") : prev.designChargeSacCode
     }));
     if (!hasOwnLines && jobLines.length) {
       toast({ title: "Filled from the job ticket", description: `${jobLines.length} item${jobLines.length === 1 ? "" : "s"} from ${job.title}` });
@@ -306,12 +316,16 @@ export function AdvancedCreateInvoiceDialog({
         jobId: formData.jobId,
         ...(additional && formData.jobId ? { allowAdditionalInvoice: true } : {}),
         invoiceDate: formData.invoiceDate,
-        dueDate: formData.dueDate,
+        ...(formData.dueDate ? { dueDate: formData.dueDate } : {}),
         items: formData.items.map((l) => ({ itemName: l.itemName.trim(), description: l.description.trim(), hsnCode: l.hsnCode.trim(), ...lineInput(l) })),
         designCharge: Number(formData.designCharge) || 0,
         designChargeGstRate: Number(formData.designChargeGstRate) || 0,
         discountAmount: Number(formData.discountAmount) || 0,
         isInterState: formData.isInterState,
+        ...(formData.placeOfSupply ? { placeOfSupply: formData.placeOfSupply } : {}),
+        ...(formData.reverseCharge ? { reverseCharge: true } : {}),
+        ...(Number(formData.designCharge) > 0 && formData.designChargeSacCode ? { designChargeSacCode: formData.designChargeSacCode } : {}),
+        idempotencyKey: idempotencyKey.current,
         status,
         notes: formData.notes,
         termsAndConditions: formData.termsAndConditions
@@ -323,12 +337,15 @@ export function AdvancedCreateInvoiceDialog({
       onInvoiceCreated(invoice);
       onOpenChange(false);
       setFormData(emptyForm());
+      idempotencyKey.current = crypto.randomUUID();
       // Saved: offer Print / Download / Send. Nothing is downloaded or printed by itself.
       if (savedInvoiceId(invoice)) setSaved({ invoice, title: status === "draft" ? "Draft invoice saved" : "Invoice issued" });
       else toast({ title: status === "draft" ? "Draft saved" : "Invoice issued", description: invoice?.invoiceNumber || undefined });
     } catch (error: any) {
       console.error('Error creating invoice:', error);
-      if (error.code === 'JOB_ALREADY_INVOICED') {
+      if (error.code === 'JOB_BILLING_HOLD') {
+        toast({ title: "This job is marked “Not billed – do not invoice”", description: error.message, variant: "destructive" });
+      } else if (error.code === 'JOB_ALREADY_INVOICED') {
         setAlreadyBilled({ status, invoiceNumber: error.details?.invoiceNumber, totalAmount: error.details?.totalAmount });
       } else if (error.stockCheck?.length > 0) {
         const lines = (error.details as string[]) || error.stockCheck.map((s: any) =>
@@ -391,7 +408,7 @@ export function AdvancedCreateInvoiceDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <form onSubmit={(e) => { e.preventDefault(); void submitInvoice("sent"); }} className="space-y-6">
+        <form onSubmit={(e) => { e.preventDefault(); void submitInvoice("sent"); }} onKeyDown={moveFocusOnEnter} className="space-y-6">
           {/* Customer and Job Selection */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="space-y-2">
@@ -516,7 +533,7 @@ export function AdvancedCreateInvoiceDialog({
                 onChange={(e) => setFormData(prev => ({ ...prev, dueDate: e.target.value }))}
               />
               <p className="text-xs text-muted-foreground">
-                Default: 30 days from invoice date
+                Leave blank to use the customer's payment terms (business default 30 days). A date entered here overrides them.
               </p>
             </div>
           </div>
@@ -543,7 +560,7 @@ export function AdvancedCreateInvoiceDialog({
                         onOpenChange={(next) => setShowSuggestions(prev => ({ ...prev, [index]: next }))}
                         items={(() => {
                           const query = item.itemName.trim().toLowerCase();
-                          return (query ? inventoryItems.filter((inv) => inv.name.toLowerCase().includes(query)) : inventoryItems).slice(0, MAX_SUGGESTIONS);
+                          return matchItems(inventoryItems, query, (inv) => inv.name);
                         })()}
                         getKey={(selectedItem) => selectedItem._id || selectedItem.id || selectedItem.name}
                         onSelect={(selectedItem) => {
@@ -672,6 +689,18 @@ export function AdvancedCreateInvoiceDialog({
                   ) : null
                 }
               />
+              <div className="mt-4 border-t pt-4">
+                <GstSupplyFields
+                  idPrefix="invoice"
+                  placeOfSupply={formData.placeOfSupply}
+                  onPlaceOfSupplyChange={(v) => setFormData((prev) => ({ ...prev, placeOfSupply: v }))}
+                  reverseCharge={formData.reverseCharge}
+                  onReverseChargeChange={(v) => setFormData((prev) => ({ ...prev, reverseCharge: v }))}
+                  designChargeSacCode={formData.designChargeSacCode}
+                  onDesignChargeSacCodeChange={(v) => setFormData((prev) => ({ ...prev, designChargeSacCode: v }))}
+                  showSac={Number(formData.designCharge) > 0}
+                />
+              </div>
             </CardContent>
           </Card>
 

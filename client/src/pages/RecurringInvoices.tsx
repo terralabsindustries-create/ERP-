@@ -11,6 +11,7 @@ import { PageShell } from "@/components/layout/PageShell";
 import { DataCard, DataTable, EntityCell, StatusPill, type Column } from "@/components/data";
 import { EmptyState } from "@/components/common/EmptyState";
 import { CustomerSearch, customerIdOf } from "@/components/customers/CustomerSearch";
+import { LineItemSearch, hsnWarning } from "@/components/invoices/LineItemSearch";
 import { useLoader } from "@/hooks/useLoader";
 import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
@@ -36,7 +37,7 @@ interface Template {
   issueAutomatically?: boolean;
   items: { itemName: string; quantity: number; unitPrice: number; gstRate: number }[];
 }
-interface Line { itemName: string; hsnCode: string; quantity: string; unitPrice: string; gstRate: string }
+interface Line { itemName: string; hsnCode: string; unit?: string; quantity: string; unitPrice: string; gstRate: string }
 
 const FREQ: Record<string, string> = { daily: "Daily", weekly: "Weekly", monthly: "Monthly", quarterly: "Quarterly", yearly: "Yearly" };
 const TONE: Record<Template["status"], "success" | "warning" | "neutral" | "danger"> = { active: "success", paused: "warning", completed: "neutral", cancelled: "danger" };
@@ -72,7 +73,7 @@ export default function RecurringInvoices() {
         ...form,
         dueInDays: Number(form.dueInDays) || 0,
         endDate: form.endDate || undefined,
-        items: lines.map((l) => ({ itemName: l.itemName, hsnCode: l.hsnCode || undefined, quantity: Number(l.quantity), unitPrice: Number(l.unitPrice), gstRate: l.gstRate === "" ? "" : Number(l.gstRate) })),
+        items: lines.map((l) => ({ itemName: l.itemName, hsnCode: l.hsnCode || undefined, unit: l.unit, quantity: Number(l.quantity), unitPrice: Number(l.unitPrice), gstRate: l.gstRate === "" ? "" : Number(l.gstRate) })),
       });
       toast({ title: "Recurring invoice set up", description: "Drafts are raised on each date; issue them from Invoices." });
       setOpen(false);
@@ -145,12 +146,15 @@ export default function RecurringInvoices() {
             <Label>Lines</Label>
             {lines.map((l, i) => (
               <div key={i} className="grid grid-cols-12 gap-2">
-                <Input className="col-span-4" aria-label="Item" placeholder="Item" value={l.itemName} onChange={(e) => setLines(lines.map((x, j) => (j === i ? { ...x, itemName: e.target.value } : x)))} />
+                <LineItemSearch className="col-span-4" value={l.itemName} customerId={form.customerId}
+                  onText={(t) => setLines(lines.map((x, j) => (j === i ? { ...x, itemName: t } : x)))}
+                  onPick={(p) => setLines(lines.map((x, j) => (j === i ? { ...x, itemName: p.name, hsnCode: p.hsnCode, unit: p.unit, unitPrice: String(p.unitPrice), gstRate: String(p.gstRate), quantity: p.quantity ? String(p.quantity) : "" } : x)))} />
                 <Input className="col-span-2" aria-label="HSN/SAC" placeholder="HSN/SAC" value={l.hsnCode} onChange={(e) => setLines(lines.map((x, j) => (j === i ? { ...x, hsnCode: e.target.value } : x)))} />
                 <Input className="col-span-2" aria-label="Quantity" type="number" placeholder="Qty" value={l.quantity} onChange={(e) => setLines(lines.map((x, j) => (j === i ? { ...x, quantity: e.target.value } : x)))} />
                 <Input className="col-span-2" aria-label="Price" type="number" placeholder="Price" value={l.unitPrice} onChange={(e) => setLines(lines.map((x, j) => (j === i ? { ...x, unitPrice: e.target.value } : x)))} />
                 <Input className="col-span-1" aria-label="GST %" type="number" placeholder="GST %" value={l.gstRate} onChange={(e) => setLines(lines.map((x, j) => (j === i ? { ...x, gstRate: e.target.value } : x)))} />
                 <Button variant="ghost" size="icon" className="col-span-1" aria-label="Remove line" disabled={lines.length === 1} onClick={() => setLines(lines.filter((_, j) => j !== i))}><Trash2 className="h-4 w-4" /></Button>
+                {l.itemName && hsnWarning(l.hsnCode) && <p className="col-span-12 text-xs text-amber-600" role="status">Line {i + 1}: {hsnWarning(l.hsnCode)} — check before saving.</p>}
               </div>
             ))}
             <Button variant="outline" size="sm" onClick={() => setLines([...lines, blankLine()])}><Plus />Add line</Button>

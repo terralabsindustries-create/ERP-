@@ -163,6 +163,12 @@ const deliverySchema = new mongoose.Schema({
     enum: PAYMENT_METHODS,
     default: 'Prepaid'
   },
+  // What was handed over per order line (key = line index), when marked delivered.
+  deliveredItems: [{ _id: false, key: Number, description: String, quantity: { type: Number, min: 0 } }],
+  // Quantity handed over when marked delivered (partial delivery). Blank = the whole remaining order.
+  deliveredQuantity: { type: Number, min: [0.001, 'Delivered quantity must be above 0'] },
+  // Set when an unpaid job was delivered by an authorised release.
+  unpaidRelease: { amount: Number, reason: String, byId: { type: mongoose.Schema.Types.ObjectId, ref: 'User' }, byName: String, at: Date },
   // Amount the driver collects on delivery (COD only).
   codAmount: {
     type: Number,
@@ -224,7 +230,7 @@ deliverySchema.virtual('statusColor').get(function () {
 // Virtual for is overdue: still open after its delivery day has ended.
 deliverySchema.virtual('isOverdue').get(function () {
   if (!['scheduled', 'in_transit'].includes(this.status) || !this.deliveryDate) return false;
-  return Date.now() >= this.deliveryDate.getTime() + 864e5;
+  return this.deliveryDate.getTime() < require('../utils/deliveryRules').businessToday().getTime();
 });
 
 /**

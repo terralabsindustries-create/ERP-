@@ -69,6 +69,30 @@ router.get('/', [
   }
 });
 
+// POST /api/product-rates/quote { productId, customerId?, quantity, length?, width?, dimUnit?, salesType?, discountType?, discountValue?, override? }
+// The one price for a product, from the same engine every document uses (services/unifiedPricing.js).
+router.post('/quote', async (req, res) => {
+  try {
+    const { userCan } = require('../middleware/requirePermission');
+    const unified = require('../services/unifiedPricing');
+    const b = req.body || {};
+    let override = null;
+    if (b.override && b.override.rate !== undefined && b.override.rate !== '') {
+      if (!(userCan(req.user, 'Pricing Master: Override Price') || userCan(req.user, 'Sales Orders: Override Rate') || userCan(req.user, 'Product Rates: Create & Edit'))) {
+        return res.status(403).json({ status: 'error', code: 'OVERRIDE_NOT_ALLOWED', message: 'You are not allowed to override prices.' });
+      }
+      if (String(b.override.reason || '').trim().length < 3) return res.status(400).json({ status: 'error', code: 'OVERRIDE_REASON_REQUIRED', message: 'Give a reason for the price override' });
+      override = b.override;
+    }
+    const q = await unified.quoteProduct({ user: req.user, productId: b.productId, customerId: b.customerId, partyType: b.partyType, salesType: b.salesType, quantity: b.quantity, length: b.length, width: b.width, dimUnit: b.dimUnit, discountType: b.discountType, discountValue: b.discountValue, override });
+    res.json({ status: 'success', data: q });
+  } catch (error) {
+    if (error instanceof require('../services/unifiedPricing').UnifiedPricingError) return res.status(error.status).json({ status: 'error', code: error.code, message: error.message, details: error.details });
+    console.error('Quote product error:', error);
+    res.status(500).json({ status: 'error', message: 'Server error while pricing' });
+  }
+});
+
 // GET /api/product-rates/material-types — for the filter
 router.get('/material-types', async (req, res) => {
   try {
@@ -88,7 +112,8 @@ router.post('/price', async (req, res) => {
       data: {
         partyType: out.partyType, salesType: out.salesType, isInterState: out.isInterState, customerState: out.customerStateName,
         lines: out.lines.map((l) => ({ ...l.result, snapshot: undefined, snapshotSummary: l.result.snapshot && { rule: l.result.snapshot.rule, slab: l.result.snapshot.slab } })),
-        totals: out.totals
+        totals: out.totals,
+        gstWarnings: out.gstWarnings, hsnWarnings: out.hsnWarnings
       }
     });
   } catch (error) {

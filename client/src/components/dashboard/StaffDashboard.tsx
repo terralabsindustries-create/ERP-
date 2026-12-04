@@ -79,6 +79,18 @@ export function StaffDashboard() {
   const [totalDesignCharge, setTotalDesignCharge] = useState(0);
   // Job tickets this login created in the period: created, proof approved, pending approval.
   const [jobCounts, setJobCounts] = useState<{ created: number; approved: number; pending: number; cancelled: number } | null>(null);
+  // A designer's own bills: how many they raised and how many await the printing
+  // team's approval. Designers only (GET /api/invoice-approvals/mine refuses others).
+  const isDesigner = user?.role === "designer" || /designer/i.test(user?.accessRoleName || "");
+  const [billCounts, setBillCounts] = useState<{ generated: number; approved: number; pending: number; rejected: number } | null>(null);
+  useEffect(() => {
+    if (!isDesigner) return;
+    let cancelled = false;
+    apiClient.getMyBillCounts().then((c) => !cancelled && setBillCounts(c)).catch(() => !cancelled && setBillCounts(null));
+    return () => {
+      cancelled = true;
+    };
+  }, [isDesigner]);
   const [loading, setLoading] = useState(true);
   const [customers, setCustomers] = useState<unknown[]>([]);
   const [selectedPeriod, setSelectedPeriod] = useState<'weekly' | 'monthly' | 'yearly' | 'all'>('all');
@@ -492,6 +504,15 @@ export function StaffDashboard() {
           />
           <StatCard label="Approved" value={jobCounts.approved} icon={BadgeCheck} tone="success" hint="Proof approved or further along" />
           <StatCard label="Pending approval" value={jobCounts.pending} icon={Hourglass} tone={jobCounts.pending > 0 ? "warning" : "default"} hint="Not yet at Proof Approved" />
+        </section>
+      )}
+
+      {/* Designers only: the bills they raised and those awaiting the printing team */}
+      {isDesigner && billCounts && (
+        <section aria-label="Your bills" className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <StatCard label="My bills" value={billCounts.generated} icon={FilePlus2} hint="Bills you raised (not cancelled)" />
+          <StatCard label="Bills awaiting approval" value={billCounts.pending} icon={Hourglass} tone={billCounts.pending > 0 ? "warning" : "default"} hint="With the printing team" />
+          <StatCard label="Bills sent back" value={billCounts.rejected} icon={BadgeCheck} tone={billCounts.rejected > 0 ? "danger" : "default"} hint={`${billCounts.approved} approved`} />
         </section>
       )}
 

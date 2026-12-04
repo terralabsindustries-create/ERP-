@@ -36,10 +36,10 @@ export default function Payments() {
   const { toast } = useToast();
   const receiptFailed = (error: unknown) => toast({ title: "Could not get the receipt", description: error instanceof Error ? error.message : undefined, variant: "destructive" });
   // Opens the receipt PDF in a new tab. The tab is opened inside the click so pop-up blockers allow it.
-  const previewReceipt = async (p: { _id: string; paymentId?: string }) => {
+  const previewReceipt = async (p: { _id: string; paymentId?: string; receiptNumber?: string }) => {
     const tab = window.open("", "_blank");
     try {
-      const file = await apiClient.getPaymentReceiptPdfFile(p._id, p.paymentId);
+      const file = await apiClient.getPaymentReceiptPdfFile(p._id, p.receiptNumber || p.paymentId);
       const url = URL.createObjectURL(file.blob);
       if (tab) tab.location.href = url; else window.open(url, "_blank");
       setTimeout(() => URL.revokeObjectURL(url), 60_000);
@@ -134,7 +134,7 @@ export default function Payments() {
     {
       id: "customer",
       header: "Customer",
-      cell: (p) => <EntityCell avatar={customerOf(p)} title={customerOf(p)} subtitle={<span className="font-mono">{p.paymentId}</span>} />,
+      cell: (p) => <EntityCell avatar={customerOf(p)} title={customerOf(p)} subtitle={<span className="font-mono">{p.receiptNumber || p.paymentId}</span>} />,
       sortValue: (p) => customerOf(p).toLowerCase(),
       className: "min-w-[220px]"
     },
@@ -245,8 +245,8 @@ export default function Payments() {
             loading={loading}
             actions={(p) => [
               { label: "Preview receipt", icon: Eye, onClick: () => previewReceipt(p) },
-              { label: "Print receipt", icon: Printer, onClick: () => { apiClient.printPaymentReceiptPDF(p._id, p.paymentId).catch(receiptFailed); } },
-              { label: "Download receipt", icon: Download, onClick: () => { apiClient.downloadPaymentReceiptPDF(p._id, p.paymentId).catch(receiptFailed); } },
+              { label: "Print receipt", icon: Printer, onClick: () => { apiClient.printPaymentReceiptPDF(p._id, p.receiptNumber || p.paymentId).catch(receiptFailed); } },
+              { label: "Download receipt", icon: Download, onClick: () => { apiClient.downloadPaymentReceiptPDF(p._id, p.receiptNumber || p.paymentId).catch(receiptFailed); } },
               {
                 label: (p.allocations || []).length ? "Change allocation" : "Allocate to invoices",
                 icon: Link2,
@@ -258,7 +258,7 @@ export default function Payments() {
               { label: "Mark refunded", icon: RotateCcw, onClick: () => setStatus(p, "refunded"), hidden: !canRecord || p.status !== "completed" },
               { label: "Delete payment", icon: Trash2, destructive: true, separated: true, onClick: () => setDeleting(p), hidden: !canDelete }
             ]}
-            actionsLabel={(p) => `Actions for ${p.paymentId}`}
+            actionsLabel={(p) => `Actions for ${p.receiptNumber || p.paymentId}`}
             mobile={(p) => (
               <div className="space-y-1">
                 <div className="flex items-center justify-between gap-3">

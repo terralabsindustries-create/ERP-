@@ -24,10 +24,13 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { PageHeader } from "@/components/layout/PageHeader";
 import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
+import { ProofGatePanel, type ProofGateState } from "@/components/jobs/ProofGatePanel";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import apiClient, { type JobBoard } from "@/lib/apiClient";
 import { ErrorState, StaleDataBanner } from "@/components/common/LoadState";
 import { cn } from "@/lib/utils";
 import {
+  crossesProofGate,
   dueState,
   getStage,
   nextStage,
@@ -162,8 +165,26 @@ export default function ProductionBoard() {
   const dueToday = totals?.dueToday ?? 0;
   const rush = totals?.rush ?? 0;
 
+  // A move into Proof Approved (or later) from before it shows the proof check first.
+  const [gateMove, setGateMove] = useState<{ job: any; status: string } | null>(null);
+  const [gateState, setGateState] = useState<ProofGateState>({ ready: false });
+  const [gateBusy, setGateBusy] = useState(false);
+  const confirmGateMove = async () => {
+    if (!gateMove) return;
+    setGateBusy(true);
+    try {
+      await apiClient.updateJobStatus(jobId(gateMove.job), gateMove.status, `Moved to ${getStage(gateMove.status).label} on the production board`, gateState.exemption);
+      toast({ title: "Job moved", description: `${gateMove.job.title} → ${getStage(gateMove.status).label}` });
+      setGateMove(null);
+      fetchJobs();
+    } catch (error: any) {
+      toast({ title: error?.code === "PROOF_APPROVAL_REQUIRED" ? "Proof approval required" : "Could not move job", description: error?.message || "Please try again.", variant: "destructive" });
+    } finally { setGateBusy(false); }
+  };
+
   const moveJob = async (job: any, status: string) => {
     if (!canMove || job.status === status) return;
+    if (crossesProofGate(job.status, status)) { setGateState({ ready: false }); setGateMove({ job, status }); return; }
     const previous = job.status;
     setJobs((list) => list.map((j) => (jobId(j) === jobId(job) ? { ...j, status } : j)));
     try {
@@ -348,6 +369,19 @@ export default function ProductionBoard() {
         </div>
       </div>
       )}
+      <Dialog open={!!gateMove} onOpenChange={(o) => !o && !gateBusy && setGateMove(null)}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Move to {gateMove ? getStage(gateMove.status).label : ""}?</DialogTitle>
+            <DialogDescription>{gateMove?.job?.title}</DialogDescription>
+          </DialogHeader>
+          {gateMove && <ProofGatePanel jobId={jobId(gateMove.job)} onChange={setGateState} />}
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setGateMove(null)} disabled={gateBusy}>Cancel</Button>
+            <Button onClick={confirmGateMove} disabled={gateBusy || !gateState.ready}>{gateBusy ? "Moving…" : "Move job"}</Button>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
@@ -369,7 +403,9 @@ function JobCard({
   const specs = [
     job.printSpecs?.quantity > 1 ? `${Number(job.printSpecs.quantity).toLocaleString("en-IN")} pcs` : null,
     job.printSpecs?.printSize,
-    job.printSpecs?.paperType,
+    job.printSpecs?.paperType ? `${job.printSpecs.paperType}${job.printSpecs.gsm ? ` ${job.printSpecs.gsm}gsm` : ""}` : null,
+    job.printSpecs?.lamination ? `${job.printSpecs.lamination} lamination` : null,
+    job.printSpecs?.lines?.length > 1 ? `${job.printSpecs.lines.length} lines` : null,
   ].filter(Boolean);
 
   return (

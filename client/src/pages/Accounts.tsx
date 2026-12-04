@@ -164,7 +164,7 @@ export default function Accounts() {
       header: "Category",
       cell: (t) => (
         <div className="flex flex-wrap items-center gap-1">
-          <Tag>{t.category}</Tag>
+          <Tag>{humanize(t.category)}</Tag>
           {t.transactionType !== "income" && t.transactionType !== "expense" && humanize(t.transactionType).toLowerCase() !== t.category.toLowerCase() && (
             <span className="text-xs text-muted-foreground">{humanize(t.transactionType)}</span>
           )}
@@ -293,7 +293,7 @@ export default function Accounts() {
                 const d = direction(t, account);
                 return (
                   <div className="flex items-start justify-between gap-3">
-                    <Stack top={<span className="font-medium">{t.description}</span>} bottom={`${fmtDate(t.transactionDate || t.createdAt)} · ${t.category} · ${accountText(t)}`} />
+                    <Stack top={<span className="font-medium">{t.description}</span>} bottom={`${fmtDate(t.transactionDate || t.createdAt)} · ${humanize(t.category)} · ${accountText(t)}`} />
                     <span className={cn("num shrink-0 font-semibold", d === "in" && "text-success-strong", d === "out" && "text-destructive-strong")}>
                       {d === "out" ? "−" : d === "in" ? "+" : ""}
                       {formatINR(t.amount)}

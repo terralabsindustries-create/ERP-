@@ -26,6 +26,7 @@ const customerValidation = [
   // then collides with the very next customer created without an email, since
   // the create route treats any truthy email as one to de-duplicate on.
   body('email').optional({ values: 'falsy' }).isEmail().normalizeEmail(),
+  body('paymentTermsDays').optional({ values: 'falsy' }).isInt({ min: 0, max: 365 }).withMessage('Payment terms must be 0 to 365 days').toInt(),
   body('gstNumber').optional({ values: 'falsy' }).customSanitizer(normalizeGstin).custom((value) => {
     const message = gstinError(value);
     if (message) throw new Error(message);
@@ -196,6 +197,78 @@ router.get('/', protect, [
       status: 'error',
       message: 'Server error while fetching customers'
     });
+  }
+});
+
+// @route   GET /api/customers/gstin-audit
+// @desc    READ ONLY. Customers whose GSTIN is malformed, fails the check digit,
+//          or is registered in a different state from the customer's state.
+//          Nothing is changed; correct each one with POST /:id/correct-gstin.
+router.get('/gstin-audit', protect, requirePermission('Customers'), async (req, res) => {
+  try {
+    const scope = req.user.dataScope ? { dataScope: req.user.dataScope } : { userId: req.user._id };
+    const rows = await Customer.find({ ...scope, gstNumber: { $nin: [null, ''] } }).select('name company gstNumber state status').limit(5000).lean();
+    const findings = [];
+    for (const c of rows) {
+      const gstin = normalizeGstin(c.gstNumber);
+      const err = gstinError(gstin);
+      if (err) { findings.push({ customerId: c._id, name: c.name, gstNumber: c.gstNumber, state: c.state || null, code: 'GSTIN_INVALID', message: err }); continue; }
+      const g = stateCodeOf(gstin);
+      const st = stateCodeOf(c.state);
+      if (c.state && st && g && st !== g) findings.push({ customerId: c._id, name: c.name, gstNumber: gstin, state: c.state, code: 'GSTIN_STATE_MISMATCH', message: `GSTIN is registered in ${stateName(g)} but the customer's state is ${stateName(st)}.` });
+      else if (c.state && !st) findings.push({ customerId: c._id, name: c.name, gstNumber: gstin, state: c.state, code: 'STATE_UNKNOWN', message: `"${c.state}" is not a recognised state.` });
+    }
+    res.json({ status: 'success', data: { checked: rows.length, count: findings.length, findings, readOnly: true } });
+  } catch (error) {
+    console.error('GSTIN audit error:', error);
+    res.status(500).json({ status: 'error', message: 'Could not run the GSTIN check' });
+  }
+});
+
+// @route   POST /api/customers/:id/correct-gstin  { gstNumber?, state?, reason }
+// @desc    The safe correction path for a flagged customer: validated, needs a
+//          reason, audited with before/after. Issued documents keep the GSTIN
+//          and state they were issued with; only the customer record changes.
+router.post('/:id/correct-gstin', protect, requirePermission('Customers: Create & Edit'), async (req, res) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ status: 'error', message: 'Customer not found' });
+    const reason = String(req.body?.reason || '').trim();
+    const errors = [];
+    if (reason.length < 5) errors.push({ path: 'reason', msg: 'Say why it is being corrected (at least 5 characters)' });
+    const hasGstin = req.body?.gstNumber !== undefined;
+    const gstin = hasGstin ? normalizeGstin(req.body.gstNumber) : undefined;
+    if (hasGstin) { const e = gstinError(gstin); if (e) errors.push({ path: 'gstNumber', msg: e }); }
+    const hasState = req.body?.state !== undefined && req.body.state !== '';
+    if (hasState && !stateCodeOf(req.body.state)) errors.push({ path: 'state', msg: 'Choose a valid Indian state or union territory' });
+    if (!hasGstin && !hasState) errors.push({ path: 'gstNumber', msg: 'Give the corrected GSTIN or state' });
+    if (errors.length) return res.status(400).json({ status: 'error', code: 'VALIDATION_FAILED', message: errors[0].msg, errors });
+    const customer = await Customer.findOne({ _id: req.params.id, ...(req.user.dataScope ? { dataScope: req.user.dataScope } : { userId: req.user._id }) });
+    if (!customer) return res.status(404).json({ status: 'error', message: 'Customer not found' });
+    const before = { gstNumber: customer.gstNumber, state: customer.state };
+    if (hasGstin) { customer.gstNumber = gstin; customer.gstVerified = false; }
+    if (hasState) customer.state = stateName(stateCodeOf(req.body.state));
+    const g = stateCodeOf(customer.gstNumber); const st = stateCodeOf(customer.state);
+    const warnings = g && st && g !== st ? [{ code: 'GSTIN_STATE_MISMATCH', message: `GSTIN is registered in ${stateName(g)} but the state is ${stateName(st)}.` }] : [];
+    await customer.save();
+    await require('../utils/audit').audit(req, { action: 'Customer GSTIN Corrected', entityType: 'customer', entityId: customer._id, entityName: customer.name, actionType: 'update', severity: 'high', before, after: { gstNumber: customer.gstNumber, state: customer.state, reason }, relatedCustomer: customer._id });
+    res.json({ status: 'success', message: 'Customer corrected. Issued invoices keep the details they were issued with.', warnings, data: { customer } });
+  } catch (error) {
+    console.error('Correct GSTIN error:', error);
+    res.status(500).json({ status: 'error', message: 'Could not correct the customer' });
+  }
+});
+
+// @route   GET /api/customers/:id/gstin-history — corrections made to this customer's GSTIN/state (audit log, newest first)
+router.get('/:id/gstin-history', protect, requirePermission('Customers'), async (req, res) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ status: 'error', message: 'Customer not found' });
+    const customer = await Customer.findOne({ _id: req.params.id, ...(req.user.dataScope ? { dataScope: req.user.dataScope } : { userId: req.user._id }) }).select('_id name').lean();
+    if (!customer) return res.status(404).json({ status: 'error', message: 'Customer not found' });
+    const tenant = req.user.dataScope ? { dataScope: req.user.dataScope } : { userId: req.user._id };
+    const rows = await require('../models/ActivityLog').find({ ...tenant, action: 'Customer GSTIN Corrected', entityId: customer._id }).sort({ createdAt: -1 }).limit(100).select('performedByName createdAt changes reason').lean();
+    res.json({ status: 'success', data: { history: rows.map((r) => ({ at: r.createdAt, by: r.performedByName, before: r.changes?.before, after: r.changes?.after })) } });
+  } catch (error) {
+    res.status(500).json({ status: 'error', message: 'Could not load the correction history' });
   }
 });
 

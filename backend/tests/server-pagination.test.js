@@ -23,7 +23,7 @@ beforeAll(async () => {
   await Customer.insertMany(Array.from({ length: 1500 }, (_, i) => ({
     name: `${i % 2 ? 'zeta' : 'Alpha'} Customer ${String(i).padStart(4, '0')}`,
     phone: `98${String(10000000 + i)}`, customerType: TYPES[i % 5], status: i % 10 === 0 ? 'inactive' : 'active',
-    gstNumber: i % 3 === 0 ? `27AAPFU${String(i).padStart(4, '0')}F1ZV` : undefined, gstVerified: i % 6 === 0,
+    gstNumber: i % 3 === 0 ? (() => { const g = `27AAPFU${String(i).padStart(4, '0')}F1Z`; return g + require('../src/utils/gstin').checkChar(g); })() : undefined, gstVerified: i % 6 === 0,
     tags: i % 50 === 0 ? ['vip'] : [], ...own
   })));
   await Customer.insertMany(Array.from({ length: 50 }, (_, i) => ({ name: `Alpha Customer ${i}`, phone: '9000000000', userId: other.admin._id, createdBy: other.admin._id, dataScope: other.dataScope })));

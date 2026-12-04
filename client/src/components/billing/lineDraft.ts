@@ -24,6 +24,11 @@ export interface LineDraft {
   width: string;
   /** GST % on the line; "0" for an item that carries none. */
   gstRate: string;
+  /**
+   * For sq ft lines: the length and width above are typed in inches ("in") and
+   * sent in feet; the bill shows inches and sq in. Feet when absent.
+   */
+  dimensionUnit?: "ft" | "in";
 }
 
 export const DEFAULT_GST_RATE = "18";
@@ -53,7 +58,7 @@ const rateText = (rate: unknown) => (rate === undefined || rate === null || rate
 /** A saved line (either document) back into the editor. */
 export function lineDraftFrom(
   key: number,
-  line: { itemName?: string; description?: string; hsnCode?: string; quantity?: number; unit?: string; unitPrice?: number; length?: number; width?: number; itemType?: string; gstRate?: number }
+  line: { itemName?: string; description?: string; hsnCode?: string; quantity?: number; unit?: string; unitPrice?: number; length?: number; width?: number; itemType?: string; gstRate?: number; dimensionUnit?: string }
 ): LineDraft {
   // Older area lines from job tickets can say "pieces"; they were priced per sq ft.
   const unit = line.itemType === "Square Feet" && !isAreaUnit(line.unit) ? "sqft" : line.unit || "pieces";
@@ -67,11 +72,15 @@ export function lineDraftFrom(
     quantity: line.quantity === undefined ? "1" : String(line.quantity),
     unit,
     unitPrice: line.unitPrice === undefined ? "" : String(line.unitPrice),
-    length: text(line.length),
-    width: text(line.width),
+    ...(unit === "sqft" && line.dimensionUnit === "in"
+      ? { dimensionUnit: "in" as const, length: text(inches(line.length)), width: text(inches(line.width)) }
+      : { length: text(line.length), width: text(line.width) }),
     gstRate: rateText(line.gstRate)
   };
 }
+
+const inches = (feet?: number) => (feet ? Math.round(feet * 12 * 10000) / 10000 : feet);
+const feet = (typed: string) => (Number(typed) || 0) / 12;
 
 /**
  * How many pieces a job ticket's area item is (2 flex prints of 6 ft × 4 ft).
@@ -108,14 +117,23 @@ export function lineDraftFromJobItem(
 /** The pricing fields as the API takes them. Dimensions are only sent for area lines. */
 export function lineInput(l: LineDraft) {
   const area = l.pricing !== "unit";
+  const inInches = area && l.pricing === "sqft" && l.dimensionUnit === "in";
   return {
     quantity: Number(l.quantity) || 0,
     unit: area ? l.pricing : l.unit,
     unitPrice: Number(l.unitPrice) || 0,
-    length: area ? Number(l.length) || 0 : 0,
-    width: area ? Number(l.width) || 0 : 0,
-    gstRate: Number(l.gstRate) || 0
+    length: area ? (inInches ? feet(l.length) : Number(l.length) || 0) : 0,
+    width: area ? (inInches ? feet(l.width) : Number(l.width) || 0) : 0,
+    gstRate: Number(l.gstRate) || 0,
+    ...(inInches ? { dimensionUnit: "in" as const } : {})
   };
+}
+
+/** Switch a sq ft line between feet and inches, converting what was typed. */
+export function withDimensionUnit(l: LineDraft, unit: "ft" | "in"): LineDraft {
+  if ((l.dimensionUnit || "ft") === unit) return l;
+  const convert = (v: string) => (v === "" || !Number(v) ? v : String(Math.round(Number(v) * (unit === "in" ? 12 : 1 / 12) * 10000) / 10000));
+  return { ...l, dimensionUnit: unit, length: convert(l.length), width: convert(l.width) };
 }
 
 /** The line's amount before GST. */

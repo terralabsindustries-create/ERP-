@@ -20,6 +20,8 @@ const quotationItemSchema = new mongoose.Schema({
   width: { type: Number, default: 0, min: 0 },
   area_per_piece: { type: Number, default: 0 },
   total_area: { type: Number, default: 0 },
+  // "in": length/width (stored in feet) were entered in inches; shown in inches and sq in.
+  dimension_unit: { type: String, enum: ['ft', 'in'] },
   // GST on the line at its rate (utils/billing.js gstTotals).
   tax_rate: { type: Number, default: 0, min: 0, max: 100 },
   tax_amount: { type: Number, default: 0 },

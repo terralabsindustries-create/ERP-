@@ -5,7 +5,7 @@ import apiClient from "@/lib/apiClient";
 export type DeliveryStatus = "scheduled" | "in_transit" | "delivered" | "failed" | "cancelled";
 export type DeliveryPriority = "low" | "medium" | "high" | "urgent";
 export type TimeSlot = "Morning (9AM-12PM)" | "Afternoon (12PM-3PM)" | "Evening (3PM-6PM)" | "Flexible";
-export type DeliveryView = "today" | "upcoming" | "in_transit" | "delivered" | "failed" | "all";
+export type DeliveryView = "today" | "overdue" | "upcoming" | "in_transit" | "delivered" | "failed" | "all";
 export type DeliveryPayment = "Prepaid" | "COD";
 
 export interface DeliveryAddress {
@@ -76,6 +76,9 @@ export interface Delivery {
   charges?: { deliveryFee?: number; totalCharges?: number };
   paymentMethod: DeliveryPayment | "Partial";
   codAmount?: number;
+  deliveredQuantity?: number;
+  deliveredItems?: { key: number; description: string; quantity: number }[];
+  unpaidRelease?: { amount: number; reason: string; byName?: string; at: string };
   attempts?: number;
   lastAttemptDate?: string;
   rescheduleReason?: string;
@@ -135,12 +138,20 @@ export interface DeliveryInput {
 
 export type DeliveryStatusChange =
   | { status: "in_transit"; driverInfo: DriverInfo; note?: string }
-  | { status: "delivered"; receivedBy: string; deliveredAt?: string; note?: string }
+  | { status: "delivered"; receivedBy: string; deliveredAt?: string; note?: string; deliveredItems?: { key: number; quantity: number }[]; releaseUnpaid?: { reason: string } }
   | { status: "failed"; reason: string }
   | { status: "scheduled"; deliveryDate: string; deliveryTimeSlot?: TimeSlot; note?: string; today: string }
   | { status: "cancelled"; reason?: string };
 
+export interface DeliveryLineProgress { key: number; description: string; ordered: number; delivered: number; remaining: number; unit?: string }
+export interface DeliveryPaymentInfo {
+  invoiced: boolean; total: number; paid: number; outstanding: number; suggestedMethod: DeliveryPayment;
+  customerId: string; salesOrderId: string | null; invoices: { _id: string; invoiceNumber: string; balance: number }[];
+  lines: DeliveryLineProgress[];
+}
+
 export const deliveriesApi = {
+  paymentInfo: (jobId: string) => apiClient.get<DeliveryPaymentInfo>("/deliveries/payment-info", { jobId }),
   list: (params: DeliveryListParams) => apiClient.get<DeliveryList>("/deliveries", { ...params }),
   get: async (id: string) => (await apiClient.get<{ delivery: Delivery }>(`/deliveries/${id}`)).delivery,
   create: async (input: DeliveryInput) => (await apiClient.post<{ delivery: Delivery }>("/deliveries", input)).delivery,

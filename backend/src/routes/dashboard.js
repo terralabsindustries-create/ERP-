@@ -12,8 +12,9 @@ const Settings = require('../models/Settings');
 const { settingsOwnerId, businessSettings } = require('../utils/businessSettings');
 const { orgScope, orgUserFilter, orgMemberIds } = require('../utils/accessScope');
 const { jobScope } = require('../utils/jobAccess');
-const { staffScopeQuery, canViewAllStaffData } = require('../utils/dataScopeHelper');
+const { canViewAllStaffData } = require('../utils/dataScopeHelper');
 const { accountScope } = require('../utils/accountScope');
+const invoiceViews = require('../utils/invoiceViews');
 
 const { READY_FOR_DISPATCH } = require('../utils/jobMetrics');
 const router = express.Router();
@@ -58,6 +59,8 @@ router.get('/stats', protect, async (req, res) => {
       bankBalance: null,
       lowStockItems: null,
       pendingDeliveries: null,
+      overdueDeliveries: null,
+      overdueDeliveryValue: null,
       readyForDispatch: null
     };
     // Every figure is independent: all of them are read at once.
@@ -81,13 +84,18 @@ router.get('/stats', protect, async (req, res) => {
     }
 
     if (userCan(user, 'Invoicing')) {
-      const unpaid = { ...staffScopeQuery(user), ...ISSUED, balanceAmount: { $gt: 0 } };
+      // The bills the invoice list shows this login, and its "unpaid" rule
+      // (utils/invoiceViews.js), so the receivables tile matches the unpaid
+      // list it opens: No-GST bills only with that permission, a designer's
+      // job bills included, refunded bills not owed.
+      const base = await invoiceViews.invoiceListScope(user);
+      const unpaid = { $and: [base, invoiceViews.owed()] };
       work.push(
-        Invoice.countDocuments({ ...staffScopeQuery(user), status: 'draft' }).then((n) => (stats.draftInvoices = n)),
+        Invoice.countDocuments({ $and: [base, { status: 'draft' }] }).then((n) => (stats.draftInvoices = n)),
         Invoice.countDocuments(unpaid).then((n) => (stats.unpaidInvoices = n)),
-        Invoice.countDocuments({ ...unpaid, dueDate: { $lt: today } }).then((n) => (stats.overdueInvoices = n)),
+        Invoice.countDocuments({ $and: [base, invoiceViews.overdue()] }).then((n) => (stats.overdueInvoices = n)),
         sum(Invoice, unpaid, 'balanceAmount').then((n) => (stats.receivables = n)),
-        sum(Invoice, { ...staffScopeQuery(user), ...ISSUED, invoiceDate: { $gte: monthStart } }, 'totalAmount').then((n) => (stats.invoicedThisMonth = n))
+        sum(Invoice, { $and: [base, ISSUED, { invoiceDate: { $gte: monthStart } }] }, 'totalAmount').then((n) => (stats.invoicedThisMonth = n))
       );
     }
 
@@ -118,9 +126,12 @@ router.get('/stats', protect, async (req, res) => {
 
     if (userCan(user, 'Delivery')) {
       work.push(
-        orgUserFilter(user).then((scope) =>
-          Delivery.countDocuments({ ...scope, status: { $in: ['scheduled', 'in_transit'] } }).then((n) => (stats.pendingDeliveries = n))
-        )
+        orgUserFilter(user).then((scope) => Promise.all([
+          Delivery.countDocuments({ ...scope, status: { $in: ['scheduled', 'in_transit'] } }).then((n) => (stats.pendingDeliveries = n)),
+          Delivery.countDocuments({ ...scope, ...require('../utils/deliveryRules').overdueFilter() }).then((n) => (stats.overdueDeliveries = n)),
+          // Cash still to collect on overdue COD deliveries.
+          Delivery.aggregate([{ $match: { ...scope, ...require('../utils/deliveryRules').overdueFilter(), paymentMethod: 'COD' } }, { $group: { _id: null, v: { $sum: '$codAmount' } } }]).then((r) => (stats.overdueDeliveryValue = Math.round((r[0]?.v || 0) * 100) / 100))
+        ]))
       );
     }
 
@@ -142,6 +153,7 @@ router.get('/stats', protect, async (req, res) => {
         bankBalance: 'Current bank balance, including earlier receipts and payouts',
         lowStockItems: 'Active stock items at or below their minimum level',
         pendingDeliveries: 'Deliveries scheduled or in transit',
+        overdueDeliveries: 'Open deliveries whose delivery day has passed (same rule as Dispatch)',
         readyForDispatch: 'Job tickets in the Ready to Dispatch stage (finished, not yet delivered)',
         monthlyTarget: 'Target you set on the dashboard'
       }

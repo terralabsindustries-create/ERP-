@@ -148,14 +148,22 @@ guarded('/api/jobs', require('./routes/jobs'), {
     // A login's own design-charge total and the jobs they handle or have tasks on
     { method: 'GET', path: /^\/(staff\/stats|mine)$/, allow: AUTHENTICATED },
     { method: 'GET', path: /^\/stats\/dashboard$/, allow: 'Jobs' },
-    { method: 'POST', path: /^\/[^/]+\/(update-status|update-flow-stage)$/, allow: 'Jobs: Change Status' }
+    { method: 'POST', path: /^\/[^/]+\/(update-status|update-flow-stage)$/, allow: 'Jobs: Change Status' },
+    // "Not billed – do not invoice" on a job, set and lifted with its own permission
+    { method: 'POST', path: /^\/[^/]+\/billing-hold$/, allow: 'Jobs: Billing Hold' },
+    // The printing team tells the customer the work is ready
+    { method: 'POST', path: /^\/[^/]+\/notify-ready$/, allow: 'Jobs: Change Status' }
   ]
 });
 guarded('/api/product-rates', require('./routes/productRates'), {
-  read: ['Product Rates', 'Sales Orders'],
+  // The one product/price master: every sales screen reads and quotes from it.
+  read: ['Product Rates', 'Sales Orders', 'Pricing Master', 'Quotations', 'Invoicing', 'Walk-In Jobs', 'Jobs'],
   write: 'Product Rates: Create & Edit',
   remove: 'Product Rates: Delete',
-  rules: [{ method: 'POST', path: /^\/price$/, allow: ['Sales Orders', 'Product Rates'] }]
+  rules: [
+    { method: 'POST', path: /^\/price$/, allow: ['Sales Orders', 'Product Rates'] },
+    { method: 'POST', path: /^\/quote$/, allow: ['Product Rates', 'Sales Orders', 'Pricing Master', 'Quotations', 'Invoicing', 'Walk-In Jobs', 'Jobs'] }
+  ]
 });
 guarded('/api/sales-orders', require('./routes/salesOrders'), {
   read: 'Sales Orders',
@@ -209,6 +217,10 @@ guarded('/api/gst-compliance', require('./routes/gstCompliance'), { read: ['Invo
 // Document numbering (invoice series, item-code prefix); saving needs Settings: Edit.
 guarded('/api/document-numbering', require('./routes/documentNumbering'), { read: AUTHENTICATED, write: 'Settings: Edit' });
 guarded('/api/invoices-bulk', require('./routes/bulkInvoices'), { read: 'Invoicing', write: 'Invoicing: Create & Edit' });
+// Printing-team review of bills; each route checks who may use it (utils/invoiceApproval.js).
+guarded('/api/invoice-approvals', require('./routes/invoiceApprovals'), { read: AUTHENTICATED, write: AUTHENTICATED });
+// Internal remarks / doubts / edit requests on jobs and bills (routes/remarks.js checks access).
+guarded('/api/remarks', require('./routes/remarks'), { read: AUTHENTICATED, write: AUTHENTICATED });
 guarded('/api/payments', require('./routes/payments'), {
   read: 'Payments',
   write: 'Payments: Record Payment',
@@ -274,6 +286,7 @@ guarded('/api/team', require('./routes/team'), {
   read: (user) => user.role === 'admin' || (isOrgViewer(user) && userCan(user, 'Staff & Tasks')),
   write: () => false
 });
+guarded('/api/hsn-defaults', require('./routes/hsnDefaults'), { read: ['HSN Codes', ...TAX_CODE_READERS], write: 'HSN Codes: Create & Edit', remove: 'HSN Codes: Delete' });
 guarded('/api/hsn-codes', require('./routes/hsnCodes'), { read: ['HSN Codes', ...TAX_CODE_READERS], write: 'HSN Codes: Create & Edit', remove: 'HSN Codes: Delete' });
 guarded('/api/sac-codes', require('./routes/sacCodes'), { read: ['SAC Codes', ...TAX_CODE_READERS], write: 'SAC Codes: Create & Edit', remove: 'SAC Codes: Delete' });
 guarded('/api/accounts', require('./routes/accounts'), { read: 'Accounts', write: 'Accounts: Create & Edit', remove: 'Accounts: Delete' });

@@ -11,8 +11,18 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { useToast } from "@/hooks/use-toast";
 import { fmtDate } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import { deliveriesApi, type Delivery, type TimeSlot } from "@/lib/api/deliveries";
+import { deliveriesApi, type Delivery, type DeliveryPaymentInfo, type TimeSlot } from "@/lib/api/deliveries";
+import { paymentAccountsApi, fitsMethod, type PaymentAccount } from "@/lib/api/paymentAccounts";
+import apiClient from "@/lib/apiClient";
+import { useAuth } from "@/contexts/AuthContext";
+import { formatINR } from "@/lib/format";
 import { TIME_SLOTS, dateOnly, isPhone, localToday, slotLabel } from "./deliveryMeta";
+
+/** Spreads a payment over the open invoices, oldest listed first. */
+const allocate = (invoices: { _id: string; balance: number }[], amount: number) => {
+  let left = amount;
+  return invoices.flatMap((i) => { const take = Math.min(left, i.balance); left = Math.round((left - take) * 100) / 100; return take > 0 ? [{ invoiceId: i._id, amount: take }] : []; });
+};
 
 export type StatusMode = "dispatch" | "deliver" | "fail" | "reschedule";
 
@@ -39,6 +49,9 @@ export function DeliveryStatusDialog({
   onDone: (d: Delivery) => void;
 }) {
   const { toast } = useToast();
+  const { hasPermission } = useAuth();
+  const canRelease = hasPermission("Delivery: Release Unpaid");
+  const canCollect = hasPermission("Payments: Record Payment");
   // Keep showing the last delivery while the dialog animates closed.
   const last = useRef<{ delivery: Delivery; mode: StatusMode } | null>(null);
   if (deliveryProp && modeProp) last.current = { delivery: deliveryProp, mode: modeProp };
@@ -55,6 +68,18 @@ export function DeliveryStatusDialog({
   const [reschedule, setReschedule] = useState(true);
   const [newDate, setNewDate] = useState(tomorrow);
   const [slot, setSlot] = useState<TimeSlot>("Flexible");
+  // Delivering: what the order owes, what is left on each line, how the money is handled.
+  const [info, setInfo] = useState<DeliveryPaymentInfo | null>(null);
+  const [infoError, setInfoError] = useState<string | null>(null);
+  const [qty, setQty] = useState<Record<number, string>>({});
+  const [accounts, setAccounts] = useState<PaymentAccount[]>([]);
+  const [payMode, setPayMode] = useState<"none" | "collect" | "release">("none");
+  const [collectAmount, setCollectAmount] = useState("");
+  const [collectMethod, setCollectMethod] = useState("cash");
+  const [accountId, setAccountId] = useState("");
+  const [releaseReason, setReleaseReason] = useState("");
+  // One idempotency key per collection attempt: a retry can never take the money twice.
+  const payKey = useRef<string>("");
 
   useEffect(() => {
     if (!open || !delivery || !mode) return;
@@ -67,7 +92,24 @@ export function DeliveryStatusDialog({
     setReschedule(true);
     setNewDate(tomorrow());
     setSlot(delivery.deliveryTimeSlot || "Flexible");
+    setInfo(null); setInfoError(null); setQty({}); setPayMode("none"); setReleaseReason(""); setCollectMethod("cash");
+    payKey.current = `dispatch-${delivery._id}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    if (mode === "deliver") {
+      const jobId = typeof delivery.jobId === "string" ? delivery.jobId : delivery.jobId?._id;
+      if (jobId) {
+        deliveriesApi.paymentInfo(jobId).then((i) => {
+          setInfo(i);
+          setCollectAmount(i.outstanding > 0 ? String(i.outstanding) : "");
+          // Default: everything left on each line.
+          setQty(Object.fromEntries(i.lines.map((l) => [l.key, String(l.remaining)])));
+        }).catch((e) => setInfoError(e instanceof Error ? e.message : "Could not read the balance"));
+      }
+      paymentAccountsApi.list(true).then(setAccounts).catch(() => setAccounts([]));
+    }
   }, [open, delivery, mode]);
+  const fitting = accounts.filter((a) => fitsMethod(a.kind, collectMethod));
+  useEffect(() => { setAccountId((cur) => (fitting.some((a) => a._id === cur) ? cur : fitting[0]?._id || "")); }, [collectMethod, accounts]); // eslint-disable-line react-hooks/exhaustive-deps
+  const owed = info?.outstanding || 0;
 
   if (!delivery || !mode) return null;
 
@@ -83,6 +125,19 @@ export function DeliveryStatusDialog({
       if (!receivedBy.trim()) return setError("Enter who received it");
       if (!deliveredAt) return setError("Enter when it was delivered");
       if (new Date(deliveredAt).getTime() > Date.now() + 60e3) return setError("The delivery time can't be in the future");
+      if (!info) return setError(infoError || "Still reading what the order owes. Try again in a moment.");
+      for (const l of info.lines) {
+        const n = Number(qty[l.key] || 0);
+        if (n < 0 || n > l.remaining + 1e-9) return setError(`${l.description}: deliver between 0 and ${l.remaining}`);
+      }
+      if (!info.lines.some((l) => Number(qty[l.key] || 0) > 0)) return setError("Enter a quantity delivered for at least one line");
+      if (owed > 0.005 && payMode === "none") return setError(`${formatINR(owed)} is still owed. Collect the payment now${canRelease ? ", or release the delivery with a reason" : ""}.`);
+      if (payMode === "release" && releaseReason.trim().length < 5) return setError("Give a reason (at least 5 characters) for releasing an unpaid delivery");
+      if (payMode === "collect") {
+        const amt = Number(collectAmount);
+        if (!(amt > 0) || amt > owed + 0.005) return setError(`Enter an amount up to ${formatINR(owed)}`);
+        if (accounts.length > 0 && !accountId) return setError("Choose the account the money was received into");
+      }
     }
     if (mode === "fail" && !reason.trim()) return setError("Say why it failed");
     if ((mode === "reschedule" || (mode === "fail" && reschedule)) && (!newDate || newDate < today)) return setError("Choose a new date from today on");
@@ -98,7 +153,20 @@ export function DeliveryStatusDialog({
         });
         toast({ title: `${delivery.deliveryId} dispatched`, description: `With ${driver.name.trim()}` });
       } else if (mode === "deliver") {
-        saved = await deliveriesApi.setStatus(delivery._id, { status: "delivered", receivedBy: receivedBy.trim(), deliveredAt: new Date(deliveredAt).toISOString(), note: note.trim() || undefined });
+        // Collect first (idempotent), then confirm the delivery.
+        if (payMode === "collect") {
+          await apiClient.createPayment({
+            customerId: info!.customerId, amount: Number(collectAmount), paymentMethod: collectMethod, status: "completed",
+            paymentAccountId: accountId || undefined, idempotencyKey: payKey.current,
+            ...(info!.invoiced ? { allocations: allocate(info!.invoices, Number(collectAmount)) } : { salesOrderId: info!.salesOrderId || undefined }),
+            notes: `Collected on delivery ${delivery.deliveryId}`
+          });
+        }
+        saved = await deliveriesApi.setStatus(delivery._id, {
+          status: "delivered", receivedBy: receivedBy.trim(), deliveredAt: new Date(deliveredAt).toISOString(), note: note.trim() || undefined,
+          deliveredItems: info!.lines.map((l) => ({ key: l.key, quantity: Number(qty[l.key] || 0) })).filter((l) => l.quantity > 0),
+          ...(payMode === "release" ? { releaseUnpaid: { reason: releaseReason.trim() } } : {})
+        });
         toast({ title: `${delivery.deliveryId} delivered`, description: `Received by ${receivedBy.trim()}` });
       } else if (mode === "fail") {
         saved = await deliveriesApi.setStatus(delivery._id, { status: "failed", reason: reason.trim() });
@@ -127,7 +195,7 @@ export function DeliveryStatusDialog({
 
   return (
     <Dialog open={open} onOpenChange={(o) => !o && !busy && onClose()}>
-      <DialogContent className="max-w-md">
+      <DialogContent className={cn("max-w-md", mode === "deliver" && "max-w-xl max-h-[90vh] overflow-y-auto")}>
         <form onSubmit={submit} className="grid gap-4">
           <DialogHeader>
             <DialogTitle>{TITLE[mode]}</DialogTitle>
@@ -167,6 +235,58 @@ export function DeliveryStatusDialog({
                   <Input id="st-at" type="datetime-local" value={deliveredAt} max={nowLocal()} onChange={(e) => setDeliveredAt(e.target.value)} />
                 </div>
               </div>
+            </div>
+          )}
+
+          {mode === "deliver" && (
+            <div className="grid gap-3" data-testid="deliver-lines">
+              {infoError && <p className="rounded-md bg-destructive-soft px-3 py-2 text-sm text-destructive-strong" role="alert">{infoError}</p>}
+              {!info && !infoError && <p className="text-sm text-muted-foreground">Reading the order…</p>}
+              {info && (
+                <>
+                  <div className="rounded-md border">
+                    <div className="grid grid-cols-[1fr_auto_auto_auto_5.5rem] gap-2 border-b bg-muted/40 px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground"><span>Line</span><span>Ordered</span><span>Sent</span><span>Left</span><span>Deliver now</span></div>
+                    {info.lines.map((l) => (
+                      <div key={l.key} className="grid grid-cols-[1fr_auto_auto_auto_5.5rem] items-center gap-2 px-3 py-1.5 text-sm">
+                        <span className="min-w-0 truncate">{l.description}</span><span className="num">{l.ordered}</span><span className="num">{l.delivered}</span><span className="num">{l.remaining}</span>
+                        <Input aria-label={`Deliver now: ${l.description}`} type="number" min={0} max={l.remaining} step="any" value={qty[l.key] ?? ""} onChange={(e) => setQty({ ...qty, [l.key]: e.target.value })} className="h-8" disabled={l.remaining <= 0} />
+                      </div>
+                    ))}
+                  </div>
+                  <div className="rounded-md border px-3 py-2 text-sm" data-testid="deliver-balance">
+                    <div className="flex justify-between"><span>Order total</span><span className="num">{formatINR(info.total)}</span></div>
+                    <div className="flex justify-between"><span>Paid</span><span className="num">{formatINR(info.paid)}</span></div>
+                    <div className="flex justify-between font-medium"><span>Still owed</span><span className="num">{formatINR(owed)}</span></div>
+                    {!info.invoiced && <p className="mt-1 text-xs text-warning-strong">This job has no issued invoice yet.</p>}
+                  </div>
+                  {owed > 0.005 && (
+                    <div className="grid gap-2 rounded-md border border-warning/50 bg-warning-soft/40 p-3" role="group" aria-label="Unpaid delivery">
+                      <p className="text-sm font-medium text-warning-strong">{formatINR(owed)} is unpaid. Delivery is blocked until it is paid or released.</p>
+                      <div className="flex flex-wrap gap-2">
+                        {canCollect && <Button type="button" size="sm" variant={payMode === "collect" ? "default" : "outline"} onClick={() => setPayMode("collect")}>Collect payment now</Button>}
+                        {canRelease && <Button type="button" size="sm" variant={payMode === "release" ? "default" : "outline"} onClick={() => setPayMode("release")}>Release unpaid</Button>}
+                        {!canCollect && !canRelease && <span className="text-xs text-muted-foreground">Ask someone who can record payments, or release unpaid deliveries.</span>}
+                      </div>
+                      {payMode === "collect" && (
+                        <div className="grid grid-cols-3 gap-2">
+                          <div className="space-y-1"><Label htmlFor="st-pay-amt">Amount ₹</Label><Input id="st-pay-amt" type="number" min="0.01" step="0.01" max={owed} value={collectAmount} onChange={(e) => setCollectAmount(e.target.value)} /></div>
+                          <div className="space-y-1"><Label>Method</Label>
+                            <Select value={collectMethod} onValueChange={setCollectMethod}><SelectTrigger aria-label="Payment method"><SelectValue /></SelectTrigger>
+                              <SelectContent>{[["cash", "Cash"], ["upi", "UPI"], ["bank_transfer", "Bank"], ["card", "Card"], ["cheque", "Cheque"]].map(([v, l]) => <SelectItem key={v} value={v}>{l}</SelectItem>)}</SelectContent></Select></div>
+                          {accounts.length > 0 && (
+                            <div className="space-y-1"><Label>Received into</Label>
+                              <Select value={accountId} onValueChange={setAccountId}><SelectTrigger aria-label="Received into account"><SelectValue placeholder="Account" /></SelectTrigger>
+                                <SelectContent>{fitting.map((a) => <SelectItem key={a._id} value={a._id}>{a.nickname}</SelectItem>)}</SelectContent></Select></div>
+                          )}
+                        </div>
+                      )}
+                      {payMode === "release" && (
+                        <div className="space-y-1"><Label htmlFor="st-release">Reason for releasing unpaid (required)</Label><Textarea id="st-release" rows={2} value={releaseReason} onChange={(e) => setReleaseReason(e.target.value)} placeholder="Recorded with your name and the amount owed" /></div>
+                      )}
+                    </div>
+                  )}
+                </>
+              )}
             </div>
           )}
 
@@ -236,7 +356,7 @@ export function DeliveryStatusDialog({
             <Button type="button" variant="outline" onClick={onClose} disabled={busy}>
               Cancel
             </Button>
-            <Button type="submit" disabled={busy} variant={mode === "fail" ? "destructive" : "default"}>
+            <Button type="submit" disabled={busy || (mode === "deliver" && !info)} variant={mode === "fail" ? "destructive" : "default"}>
               {busy && <Loader2 className="animate-spin" />}
               {mode === "fail" && reschedule ? "Mark failed and reschedule" : TITLE[mode]}
             </Button>

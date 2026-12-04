@@ -319,6 +319,32 @@ router.get('/:id', protect, async (req, res) => {
   }
 });
 
+/*
+  Each invoice on a receipt as of this payment, so a receipt printed later
+  still shows what was true when the money came in: the invoice total (after
+  credit/debit notes), what was paid before (earlier completed payments and
+  money recorded straight on the invoice), this payment, the total paid so far
+  and the balance after it. A payment that is not completed adds nothing.
+*/
+async function receiptSnapshots(payment, allocations, invoices) {
+  for (const a of allocations) {
+    const inv = invoices[String(a.invoiceId)];
+    if (!inv) continue;
+    const rows = await ledger.paymentsForInvoice(a.invoiceId);
+    const recorded = rows.filter(({ payment: p }) => p.status === 'completed').reduce((s, r) => s + r.appliedAmount, 0);
+    const earlier = rows
+      .filter(({ payment: p }) => p.status === 'completed' && String(p._id) !== String(payment._id) && (new Date(p.createdAt) < new Date(payment.createdAt) || (+new Date(p.createdAt) === +new Date(payment.createdAt) && String(p._id) < String(payment._id))))
+      .reduce((s, r) => s + r.appliedAmount, 0);
+    const manual = inv.manualPaidAmount != null ? Number(inv.manualPaidAmount) : Math.max(0, (inv.paidAmount || 0) - recorded);
+    const r2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+    const invoiceTotal = r2((inv.totalAmount || 0) + (inv.debitNoteTotal || 0) - (inv.creditNoteApplied || 0));
+    const paidBefore = r2(earlier + manual);
+    const thisPayment = payment.status === 'completed' ? r2(a.amount) : 0;
+    const paidSoFar = r2(paidBefore + thisPayment);
+    inv.receipt = { invoiceTotal, paidBefore, thisPayment, paidSoFar, balanceAfter: r2(Math.max(0, invoiceTotal - paidSoFar)) };
+  }
+}
+
 // @route   GET /api/payments/:id/receipt
 // @desc    The payment receipt as a PDF: inline for preview/print, ?download=1
 //          for a file. A payment that is not completed produces a receipt
@@ -335,12 +361,13 @@ router.get('/:id/receipt', protect, async (req, res) => {
     const Invoice = require('../models/Invoice');
     const Customer = require('../models/Customer');
     const allocations = ledger.allocationsOf(payment);
-    const found = await Invoice.find({ _id: { $in: allocations.map((a) => a.invoiceId) } }).select('invoiceNumber totalAmount balanceAmount status').lean();
+    const found = await Invoice.find({ _id: { $in: allocations.map((a) => a.invoiceId) } }).select('invoiceNumber totalAmount balanceAmount status debitNoteTotal creditNoteApplied manualPaidAmount paidAmount').lean();
     const invoices = Object.fromEntries(found.map((i) => [String(i._id), i]));
+    await receiptSnapshots(payment, allocations, invoices);
     const customer = (await Customer.findById(payment.customerId).select('name email phone address gstNumber').lean()) || {};
     const buffer = await PDFService.generatePaymentReceiptPDF(payment, invoices, customer, company, allocations);
     res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `${req.query.download === '1' ? 'attachment' : 'inline'}; filename="Receipt_${payment.paymentId}.pdf"`);
+    res.setHeader('Content-Disposition', `${req.query.download === '1' ? 'attachment' : 'inline'}; filename="Receipt_${payment.receiptNumber || payment.paymentId}.pdf"`);
     res.setHeader('Content-Length', buffer.length);
     res.send(buffer);
   } catch (error) {
@@ -433,6 +460,8 @@ router.post('/', protect, paymentValidation, async (req, res) => {
         ...fields,
         status: fields.status || 'completed',
         paymentId: `PAY-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+        // The number customers see: sequential per business (utils/receiptNumber.js). paymentId stays internal.
+        ...((fields.status || 'completed') === 'completed' ? { receiptNumber: await require('../utils/receiptNumber').nextReceiptNumber(req.user, { date: fields.paymentDate ? new Date(fields.paymentDate) : new Date() }) } : {}),
         customerId: customer._id,
         customerName: customer.name,
         allocations,
@@ -636,3 +665,4 @@ router.delete('/:id', protect, requirePermission('Payments: Delete'), async (req
 });
 
 module.exports = router;
+module.exports.receiptSnapshots = receiptSnapshots;

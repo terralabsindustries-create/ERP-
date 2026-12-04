@@ -15,6 +15,7 @@ export interface PaymentRecord {
   _id: string;
   __v?: number;
   paymentId: string;
+  receiptNumber?: string;
   customerId?: { _id: string; name: string; phone?: string; email?: string } | string | null;
   customerName: string;
   invoiceId?: { _id: string; invoiceNumber: string; totalAmount: number; balanceAmount?: number } | string | null;

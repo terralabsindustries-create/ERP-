@@ -55,7 +55,7 @@ export function EditableLineTotal({ value, onCommit, label, className }: {
     <button
       type="button"
       onClick={start}
-      title="Click to type the total including GST; the unit price is worked out from it"
+      title="Click to type the amount; the rate is worked out from it"
       aria-label={`${label}: ₹${value.toFixed(2)}. Click to edit`}
       className={cn(
         "group inline-flex items-center gap-1.5 rounded-md border border-dashed border-border/70 px-1.5 py-1 text-sm font-medium tabular-nums transition-colors hover:border-border hover:bg-muted/60 focus-visible:border-ring focus-visible:outline-none",

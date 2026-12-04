@@ -23,7 +23,8 @@ router.get('/', async (req, res) => {
   try {
     const doc = await DocumentNumbering.findOne(scopeOf(req.user)).lean();
     const invoice = { prefix: 'INV-', reset: 'monthly', padding: 4, ...(doc?.invoice || {}) };
-    res.json({ status: 'success', data: { invoice, stockItemPrefix: doc?.stockItemPrefix || 'STK-', example: { invoice: preview(invoice) } } });
+    const receipt = { prefix: 'RCT-', reset: 'financial_year', padding: 4, ...(doc?.receipt || {}) };
+    res.json({ status: 'success', data: { invoice, receipt, stockItemPrefix: doc?.stockItemPrefix || 'STK-', example: { invoice: preview(invoice), receipt: preview(receipt) } } });
   } catch (error) {
     res.status(500).json({ status: 'error', message: 'Could not load document numbering.' });
   }
@@ -40,11 +41,16 @@ router.put('/', async (req, res) => {
     const sample = preview(inv);
     // A month's or year's series must fit 16 characters even at its largest number.
     if (sample.length > 16) return res.status(400).json({ status: 'error', code: 'TOO_LONG', message: `Invoice numbers like ${sample} are longer than the 16 characters GST allows. Use a shorter prefix or fewer digits.` });
+    const rc = { prefix: 'RCT-', reset: 'financial_year', padding: 4, ...(current?.receipt || {}), ...(req.body?.receipt || {}) };
+    if (!PREFIX.test(rc.prefix)) return res.status(400).json({ status: 'error', message: 'The receipt prefix may use up to 8 letters, digits, "-" or "/".' });
+    if (!['monthly', 'financial_year'].includes(rc.reset)) return res.status(400).json({ status: 'error', message: 'Choose a monthly or financial-year receipt series.' });
+    rc.padding = Math.min(Math.max(parseInt(rc.padding, 10) || 4, 3), 6);
+    if (rc.prefix.toUpperCase() === inv.prefix.toUpperCase()) return res.status(400).json({ status: 'error', message: 'Use a different prefix for receipts than for invoices.' });
     const stockItemPrefix = req.body?.stockItemPrefix !== undefined ? String(req.body.stockItemPrefix).trim() : current?.stockItemPrefix || 'STK-';
     if (!/^[A-Za-z0-9-]{1,8}$/.test(stockItemPrefix)) return res.status(400).json({ status: 'error', message: 'The item code prefix may use up to 8 letters, digits or "-".' });
     if (stockItemPrefix.toUpperCase() === inv.prefix.toUpperCase()) return res.status(400).json({ status: 'error', message: 'Use a different prefix for item codes than for invoices.' });
-    const doc = await DocumentNumbering.findOneAndUpdate(scopeOf(req.user), { $set: { invoice: inv, stockItemPrefix, updatedBy: req.user._id }, $setOnInsert: { dataScope: req.user.dataScope, userId: req.user._id } }, { upsert: true, new: true });
-    res.json({ status: 'success', message: 'Numbering saved. Issued invoices keep their numbers; the next one uses the new series.', data: { invoice: doc.invoice, stockItemPrefix: doc.stockItemPrefix, example: { invoice: sample } } });
+    const doc = await DocumentNumbering.findOneAndUpdate(scopeOf(req.user), { $set: { invoice: inv, receipt: rc, stockItemPrefix, updatedBy: req.user._id }, $setOnInsert: { dataScope: req.user.dataScope, userId: req.user._id } }, { upsert: true, new: true });
+    res.json({ status: 'success', message: 'Numbering saved. Issued invoices keep their numbers; the next one uses the new series.', data: { invoice: doc.invoice, receipt: doc.receipt, stockItemPrefix: doc.stockItemPrefix, example: { invoice: sample, receipt: preview(rc) } } });
   } catch (error) {
     console.error('Document numbering error:', error);
     res.status(500).json({ status: 'error', message: 'Could not save document numbering.' });

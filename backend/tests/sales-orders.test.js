@@ -324,3 +324,155 @@ test('existing jobs and quick sales are untouched: a plain job has no sales-orde
   expect(stored.isSalesOrder).toBeFalsy();
   expect((await api('get', `/api/sales-orders/${j._id}`)).status).toBe(404); // not a sales order
 });
+
+describe('quotation conversion keeps the approved commercial terms', () => {
+  test('quoted rate, discount and GST survive a master rate change; excess quantity and reuse are refused', async () => {
+    const q = await Quotation.create({
+      quotationNumber: `QUO-T-${Date.now()}`, customer_id: walkin._id, customer_name: 'Walk In Wally', status: 'approved',
+      items: [{ item_name: 'Star Flex 280gsm', quantity: 100, unit_price: 41.2, tax_rate: 18, total_amount: 4861.6 }],
+      subtotal: 4120, tax_amount: 741.6, total_amount: 4861.6, userId: org.admin._id, dataScope: org.admin.dataScope
+    });
+    const body = (extra = {}) => orderBody({ quotationId: String(q._id), lines: [{ productId: String(flex._id), copies: 100, quotationLine: 0, stages: { printing: true } }], ...extra });
+    // Master rate (₹14-15) is nowhere near ₹41.20; the order still takes the quoted rate.
+    const p = await api('post', '/api/sales-orders', body());
+    expect(p.status).toBe(201);
+    const o = p.body.data.order;
+    expect(o.orderTotals.taxableAmount).toBe(4120);
+    expect(o.orderTotals.total).toBe(4861.6); // the quotation's exact total, to the paisa
+    expect(o.orderTotals.roundOff).toBe(0);
+    // Change the master: the stored order does not move.
+    await api('put', `/api/product-rates/${flex._id}`, { rules: [{ slabs: slabs([1, null, 99]) }] }).catch(() => null);
+    const again = await api('get', `/api/sales-orders/${o._id}`);
+    expect(again.body.data.order.orderTotals.total).toBe(4861.6);
+    // The snapshot says where the price came from.
+    const stored = await Job.findById(o._id).lean();
+    expect(stored.orderLines[0].pricingSnapshot.quotation).toMatchObject({ number: q.quotationNumber, rate: 41.2 });
+    // A second live order from the same quotation is refused.
+    expect((await api('post', '/api/sales-orders', body())).status).toBeGreaterThanOrEqual(400);
+    // More than quoted needs override permission.
+    const q2 = await Quotation.create({ ...q.toObject(), _id: undefined, quotationNumber: `${q.quotationNumber}-b`, isNew: true });
+    const over = await api('post', '/api/sales-orders', orderBody({ quotationId: String(q2._id), lines: [{ productId: String(flex._id), copies: 150, quotationLine: 0 }] }), clerk);
+    expect(over.status).toBe(400);
+    expect(JSON.stringify(over.body)).toMatch(/more than the 100 quoted/);
+    // A quoted line ignores a client-sent discount from someone not allowed to give one.
+    const sneak = await api('post', '/api/sales-orders', orderBody({ quotationId: String(q2._id), lines: [{ productId: String(flex._id), copies: 100, quotationLine: 0, discountValue: 50 }] }), clerk);
+    expect(sneak.status).toBe(403);
+  });
+});
+
+describe('GST type follows the order into the invoice', () => {
+  test('a Karnataka customer is IGST on the order AND on its invoice (business in Kerala)', async () => {
+    const Settings = require('../src/models/Settings');
+    await Settings.updateOne({ userId: org.admin._id }, { $set: { gstNumber: '32AABCU9603R1ZW' } }, { upsert: true });
+    const ka = await make.customer(org.admin, { name: 'Bengaluru Buyer', customerType: 'Agency', phone: '9000000077', state: 'Karnataka', gstNumber: '29AABCU9603R1ZJ' });
+    const body = orderBody({ customerId: String(ka._id), salesType: 'Retail', lines: [{ productId: String(flex._id), copies: 10, stages: { printing: true } }] });
+    const so = await api('post', '/api/sales-orders', body);
+    expect(so.status).toBe(201);
+    expect(so.body.data.order.orderTotals.igst).toBeGreaterThan(0);
+    expect(so.body.data.order.orderTotals.cgst).toBe(0);
+    await api('post', `/api/sales-orders/${so.body.data.order._id}/approve`, {});
+    const inv = await api('post', `/api/sales-orders/${so.body.data.order._id}/invoice`, {});
+    expect(inv.status).toBe(201);
+    const i = await Invoice.findById(inv.body.data.invoice._id).lean();
+    expect(i.isInterState).toBe(true);
+    expect(i.placeOfSupply).toBe('29');
+    expect(i.items.every((l) => l.igstAmount > 0 && l.cgstAmount === 0)).toBe(true);
+    expect(i.totalAmount).toBe(so.body.data.order.orderTotals.total);
+  });
+});
+
+describe('printing specifications travel with the order (it is the job ticket)', () => {
+  test('quantity, size, paper, lamination reach printSpecs; several lines stay separate', async () => {
+    const one = await api('post', '/api/sales-orders', orderBody({ lines: [{ productId: String(flex._id), copies: 1000, length: 3.5, width: 2, dimUnit: 'in', specs: { paperType: '350gsm art card', gsm: 350, lamination: 'Matt', printMethod: 'Offset', colour: 'color', finishing: 'Round corners', imposition: '21-up on 18x23', sheetCount: 60, artworkRef: 'ART-12' }, basicDetails: 'Front and back' }] }));
+    expect(one.status).toBe(201);
+    let j = await Job.findById(one.body.data.order._id).lean();
+    expect(j.printSpecs).toMatchObject({ quantity: 1000, paperType: '350gsm art card', gsm: 350, lamination: 'Matt', printMethod: 'Offset', finishing: 'Round corners', imposition: '21-up on 18x23', sheets: 60, artworkRef: 'ART-12', printSize: '3.5 × 2 in' });
+    const two = await api('post', '/api/sales-orders', orderBody({ lines: [
+      { productId: String(flex._id), copies: 500, specs: { lamination: 'Gloss' } },
+      { productId: String(flex._id), copies: 250, specs: { lamination: 'Matt' } }] }));
+    j = await Job.findById(two.body.data.order._id).lean();
+    expect(j.printSpecs.lines).toHaveLength(2);
+    expect(j.printSpecs.lines.map((l) => l.lamination)).toEqual(['Gloss', 'Matt']);
+    expect(j.printSpecs.lamination).toBeUndefined(); // not merged into one
+    expect(j.printSpecs.quantity).toBe(750);
+  });
+});
+
+describe('HSN/SAC classification', () => {
+  test('product code, then category default; none is warned, never a universal code; quoted code wins; it reaches the invoice', async () => {
+    const noHsn = (await api('post', '/api/product-rates', { materialType: 'Offset Cards', productName: 'Plain Cards', unit: 'pieces', gstRate: 12, rules: [{ slabs: slabs([1, null, 2]) }] })).body.data.product;
+    const price = (extra = {}) => api('post', '/api/product-rates/price', { customerId: String(walkin._id), lines: [{ productId: String(noHsn._id), copies: 10 }], ...extra });
+    // No default yet: a warning, not an invented code.
+    let p = await price();
+    expect(p.body.data.hsnWarnings[0].code).toBe('HSN_MISSING');
+    // A default for the category (4911 only where the shop says it applies).
+    expect((await api('put', '/api/hsn-defaults/Offset%20Cards', { code: '4911' })).status).toBe(200);
+    expect((await api('put', '/api/hsn-defaults/Offset%20Cards', { code: '49' })).status).toBe(400);
+    p = await price();
+    expect(p.body.data.hsnWarnings).toHaveLength(0);
+    const so = await api('post', '/api/sales-orders', orderBody({ lines: [{ productId: String(noHsn._id), copies: 10, stages: { printing: true } }] }));
+    expect(so.status).toBe(201);
+    let j = await Job.findById(so.body.data.order._id).lean();
+    expect(j.items[0].hsnCode).toBe('4911');
+    // Another category is untouched by it.
+    const other2 = await api('post', '/api/sales-orders', orderBody({ lines: [{ productId: String(flex._id), copies: 10 }] }));
+    expect((await Job.findById(other2.body.data.order._id).lean()).items[0].hsnCode).toBeUndefined();
+    // A quoted HSN wins over the default and flows to the invoice.
+    const q = await Quotation.create({ quotationNumber: `QUO-H-${Date.now()}`, customer_id: walkin._id, customer_name: 'Walk In Wally', status: 'approved', items: [{ item_name: 'Plain Cards', hsn_code: '998912', quantity: 10, unit_price: 3, tax_rate: 12, total_amount: 33.6 }], subtotal: 30, tax_amount: 3.6, total_amount: 33.6, userId: org.admin._id, dataScope: org.admin.dataScope });
+    const qo = await api('post', '/api/sales-orders', orderBody({ quotationId: String(q._id), lines: [{ productId: String(noHsn._id), copies: 10, quotationLine: 0 }] }));
+    expect(qo.status).toBe(201);
+    await api('post', `/api/sales-orders/${qo.body.data.order._id}/approve`, {});
+    const inv = await api('post', `/api/sales-orders/${qo.body.data.order._id}/invoice`, {});
+    expect(inv.status).toBe(201);
+    expect((await Invoice.findById(inv.body.data.invoice._id).lean()).items[0].hsnCode).toBe('998912');
+  });
+});
+
+describe('HSN defaults: validation, permissions and document snapshots', () => {
+  test('SAC must be 6 digits; staff without HSN rights cannot change defaults; changing a default never alters stored orders', async () => {
+    expect((await api('put', '/api/hsn-defaults/Design%20Service', { code: '9983', kind: 'sac' })).status).toBe(400);
+    expect((await api('put', '/api/hsn-defaults/Design%20Service', { code: '998391', kind: 'sac' })).status).toBe(200);
+    expect((await api('put', '/api/hsn-defaults/Snap%20Cat', { code: '4911' }, clerk)).status).toBeGreaterThanOrEqual(403);
+    const snapProduct = (await api('post', '/api/product-rates', { materialType: 'Snap Cat', productName: 'Snap Card', unit: 'pieces', gstRate: 18, rules: [{ slabs: slabs([1, null, 3]) }] })).body.data.product;
+    expect((await api('put', '/api/hsn-defaults/Snap%20Cat', { code: '4911' })).status).toBe(200);
+    const so = await api('post', '/api/sales-orders', orderBody({ lines: [{ productId: String(snapProduct._id), copies: 10, stages: { printing: true } }] }));
+    expect(so.status).toBe(201);
+    const id = so.body.data.order._id;
+    expect((await Job.findById(id).lean()).items[0].hsnCode).toBe('4911');
+    // The default changes and is then removed: the stored order keeps 4911.
+    expect((await api('put', '/api/hsn-defaults/Snap%20Cat', { code: '4901' })).status).toBe(200);
+    expect((await Job.findById(id).lean()).items[0].hsnCode).toBe('4911');
+    expect((await api('delete', '/api/hsn-defaults/Snap%20Cat')).status).toBe(200);
+    expect((await Job.findById(id).lean()).items[0].hsnCode).toBe('4911');
+    expect((await Job.findById(id).lean()).orderLines[0].hsnCode).toBe('4911');
+    // An invoice made from it carries the order's code, not the (now missing) default.
+    await api('post', `/api/sales-orders/${id}/approve`, {});
+    const inv = await api('post', `/api/sales-orders/${id}/invoice`, {});
+    expect(inv.status).toBe(201);
+    expect((await Invoice.findById(inv.body.data.invoice._id).lean()).items[0].hsnCode).toBe('4911');
+    // A new order for the same product now has no code and is warned about, not defaulted.
+    const p = await api('post', '/api/product-rates/price', { customerId: String(walkin._id), lines: [{ productId: String(snapProduct._id), copies: 5 }] });
+    expect(p.body.data.hsnWarnings[0].code).toBe('HSN_MISSING');
+  });
+});
+
+test('HSN default changes are written to the audit trail', async () => {
+  const ActivityLog = require('../src/models/ActivityLog');
+  await api('put', '/api/hsn-defaults/Audit%20Cat', { code: '4817' });
+  expect(await ActivityLog.countDocuments({ action: 'HSN Default Set', entityType: 'hsn_code', entityName: 'Audit Cat' })).toBe(1);
+});
+
+test('an estimator-style fractional rate keeps the paisa all the way to the invoice (₹4.11033 × 1,000)', async () => {
+  const q = await Quotation.create({
+    quotationNumber: `QUO-F-${Date.now()}`, customer_id: walkin._id, customer_name: 'Walk In Wally', status: 'approved',
+    items: [{ item_name: 'Star Flex 280gsm', quantity: 1000, unit_price: 4.11033, tax_rate: 18, total_amount: 4850.19 }],
+    subtotal: 4110.33, tax_amount: 739.86, total_amount: 4850.19, userId: org.admin._id, dataScope: org.admin.dataScope
+  });
+  const so = await api('post', '/api/sales-orders', orderBody({ quotationId: String(q._id), lines: [{ productId: String(flex._id), copies: 1000, quotationLine: 0, stages: { printing: true } }] }));
+  expect(so.status).toBe(201);
+  expect(so.body.data.order.orderTotals.total).toBe(4850.19);
+  await api('post', `/api/sales-orders/${so.body.data.order._id}/approve`, {});
+  const inv = await api('post', `/api/sales-orders/${so.body.data.order._id}/invoice`, {});
+  expect(inv.status).toBe(201);
+  expect((await Invoice.findById(inv.body.data.invoice._id).lean()).totalAmount).toBe(4850.19);
+});

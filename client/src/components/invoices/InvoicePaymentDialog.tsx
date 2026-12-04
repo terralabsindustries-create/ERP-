@@ -12,6 +12,7 @@ import { useToast } from "@/hooks/use-toast";
 import apiClient from "@/lib/apiClient";
 import { formatINR, localDate } from "@/lib/format";
 import { PaymentAccountSelect, paymentAccountProblem, usePaymentAccounts } from "@/components/payments/PaymentAccountSelect";
+import { moveFocusOnEnter } from "@/lib/formKeys";
 
 export interface PayableInvoice {
   _id: string;
@@ -29,6 +30,8 @@ export interface PayableInvoice {
 export interface RecordedPaymentReceipt {
   _id: string;
   paymentId: string;
+  /** Customer-facing sequential receipt number (completed payments). */
+  receiptNumber?: string;
   amount: number;
 }
 
@@ -211,6 +214,7 @@ export function InvoicePaymentDialog({
         {mode === "record" ? (
           <form
             id="record-invoice-payment"
+            onKeyDown={moveFocusOnEnter}
             className="space-y-4"
             onSubmit={(e) => {
               e.preventDefault();

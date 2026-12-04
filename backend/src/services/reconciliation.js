@@ -11,6 +11,7 @@
  *   inventory_movements   item quantity vs the last stock movement's resulting quantity
  *   purchase_receipts     purchase-order receipt lines vs stock movements recorded for the order
  *   cancelled_documents   cancelled invoices vs payments still applied and stock returned
+ *   account_references    payments and ledger entries pointing at a payment account that does not exist, or belongs to another business
  *   operations            interrupted or failed-to-undo multi-step writes (TransactionJournal)
  */
 const mongoose = require('mongoose');
@@ -177,7 +178,33 @@ async function operations(scope) {
   }));
 }
 
-const CHECKS = { invoice_payments: invoicePayments, customer_balances: customerBalances, vendor_balances: vendorBalances, inventory_movements: inventoryMovements, purchase_receipts: purchaseReceipts, cancelled_documents: cancelledDocuments, operations };
+async function accountReferences(scope) {
+  const Payment = mongoose.model('Payment');
+  const Tx = mongoose.model('AccountTransaction');
+  const Account = mongoose.model('PaymentAccount');
+  const base = scope.dataScope ? { dataScope: scope.dataScope } : { userId: scope.userId };
+  const [payments, txns] = await Promise.all([
+    Payment.find({ ...base, paymentAccountId: { $exists: true, $ne: null } }).select('paymentId receiptNumber amount paymentAccountId status paymentDate paymentMethod customerName').limit(5000).lean(),
+    Tx.find({ ...base, $or: [{ paymentAccountId: { $exists: true, $ne: null } }, { 'transferDetails.toPaymentAccountId': { $exists: true, $ne: null } }] }).select('transactionNumber amount transactionType paymentAccountId transferDetails status transactionDate description').limit(5000).lean()
+  ]);
+  const ids = new Set();
+  payments.forEach((p) => ids.add(String(p.paymentAccountId)));
+  txns.forEach((t) => { if (t.paymentAccountId) ids.add(String(t.paymentAccountId)); if (t.transferDetails?.toPaymentAccountId) ids.add(String(t.transferDetails.toPaymentAccountId)); });
+  const accounts = await Account.find({ _id: { $in: [...ids] } }).select('nickname dataScope userId isActive').lean();
+  const byId = new Map(accounts.map((a) => [String(a._id), a]));
+  const mine = (a) => (scope.dataScope ? a.dataScope === scope.dataScope : String(a.userId) === String(scope.userId));
+  const out = [];
+  const check = (entityType, row, number, accountId) => {
+    const a = byId.get(String(accountId));
+    if (!a) out.push({ code: 'ACCOUNT_MISSING', severity: 'high', entityType, entityId: String(row._id), entityNumber: number, message: 'Points at a payment account that no longer exists', expected: 'an existing payment account', found: { paymentAccountId: String(accountId), amount: row.amount, date: row.paymentDate || row.transactionDate, party: row.customerName || row.description, method: row.paymentMethod }, suggestedAction: 'Do not delete this record. Re-create the account (or restore it from a backup), then re-link the entry through an audited correction.' });
+    else if (!mine(a)) out.push({ code: 'ACCOUNT_OTHER_BUSINESS', severity: 'critical', entityType, entityId: String(row._id), entityNumber: number, message: 'Points at a payment account that belongs to a different business', expected: 'an account of this business', found: { paymentAccountId: String(accountId), accountName: a.nickname }, suggestedAction: 'Investigate how this link was made; correct it through an audited action.' });
+  };
+  payments.forEach((p) => check('payment', p, p.receiptNumber || p.paymentId, p.paymentAccountId));
+  txns.forEach((t) => { if (t.paymentAccountId) check('account_transaction', t, t.transactionNumber, t.paymentAccountId); if (t.transferDetails?.toPaymentAccountId) check('account_transaction', t, t.transactionNumber, t.transferDetails.toPaymentAccountId); });
+  return out;
+}
+
+const CHECKS = { account_references: accountReferences, invoice_payments: invoicePayments, customer_balances: customerBalances, vendor_balances: vendorBalances, inventory_movements: inventoryMovements, purchase_receipts: purchaseReceipts, cancelled_documents: cancelledDocuments, operations };
 
 async function runReconciliation(scope, { checks = Object.keys(CHECKS) } = {}) {
   const report = { generatedAt: new Date().toISOString(), readOnly: true, checks: {}, totals: { findings: 0, critical: 0, high: 0, medium: 0 } };

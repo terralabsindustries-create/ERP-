@@ -5,8 +5,14 @@ import { cn } from "@/lib/utils";
 
 const stopPropagation = (e: Event) => e.stopPropagation();
 
-/** How many matches a type-ahead list shows; the list scrolls past its max height. */
-export const MAX_SUGGESTIONS = 50;
+/**
+ * How many rows a type-ahead list draws at first. It is not a cap: every match
+ * is reachable — scrolling to the end, or arrowing past the last drawn row,
+ * draws the next batch — so a large inventory stays quick to open.
+ */
+export const MAX_SUGGESTIONS = 100;
+
+export { matchItems } from "@/lib/matchItems";
 
 interface SuggestionPopoverProps<T> {
   open: boolean;
@@ -76,6 +82,9 @@ export function SuggestionPopover<T>({
   }, []);
   const listId = React.useId();
   const [active, setActive] = React.useState(-1);
+  // Rows drawn so far (grows as the list is scrolled or arrowed through).
+  const [limit, setLimit] = React.useState(MAX_SUGGESTIONS);
+  const drawn = items.length > limit ? items.slice(0, limit) : items;
 
   const shown = open && (items.length > 0 || empty != null || footer != null);
 
@@ -83,7 +92,16 @@ export function SuggestionPopover<T>({
   const signature = items.map(getKey).join("\u0000");
   React.useEffect(() => {
     setActive(-1);
+    setLimit(MAX_SUGGESTIONS);
   }, [signature, shown]);
+  // Arrowing onto the last drawn row draws the next batch.
+  React.useEffect(() => {
+    if (active >= limit - 1 && limit < items.length) setLimit((n) => n + MAX_SUGGESTIONS);
+  }, [active, limit, items.length]);
+  const onListScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    const el = e.currentTarget;
+    if (limit < items.length && el.scrollTop + el.clientHeight >= el.scrollHeight - 48) setLimit((n) => n + MAX_SUGGESTIONS);
+  };
 
   // Keep the highlighted row visible inside the list (only the list scrolls).
   React.useEffect(() => {
@@ -188,11 +206,12 @@ export function SuggestionPopover<T>({
             id={listId}
             role="listbox"
             aria-label={listLabel}
+            onScroll={onListScroll}
             className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain p-1"
           >
             {items.length === 0
               ? empty
-              : items.map((item, i) => (
+              : drawn.map((item, i) => (
                   <div
                     key={getKey(item)}
                     id={optionId(i)}
@@ -210,6 +229,11 @@ export function SuggestionPopover<T>({
                     {renderItem(item)}
                   </div>
                 ))}
+            {drawn.length < items.length && (
+              <div className="px-2 py-1.5 text-xs text-muted-foreground" aria-live="polite">
+                Showing {drawn.length.toLocaleString("en-IN")} of {items.length.toLocaleString("en-IN")} matches — scroll for more, or type to narrow
+              </div>
+            )}
           </div>
           {footer && <div className="shrink-0 border-t">{footer}</div>}
         </PopoverPrimitive.Content>

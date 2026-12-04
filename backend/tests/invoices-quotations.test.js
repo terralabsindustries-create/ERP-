@@ -93,7 +93,9 @@ describe('creating an invoice', () => {
     });
     const stored = await Invoice.findById(created.body.data.invoice._id);
     const document = PDFService.invoiceDocument(stored.toObject({ virtuals: true }), company);
-    expect(document.items).toHaveLength(0);
+    // A design-only bill lists the design charge as its table line (requirement 7), so the table is never empty.
+    expect(document.items).toHaveLength(1);
+    expect(document.items[0]).toMatchObject({ description: 'Design charge', amount: '500.00' });
     expect(document.summary).toEqual(expect.arrayContaining([
       expect.objectContaining({ label: 'Design Charge', value: 'INR 500.00' }),
       expect.objectContaining({ label: 'Total', value: 'INR 590.00' })

@@ -122,7 +122,7 @@ export default function PaymentCollections() {
     if (!r.payment) return;
     const tab = window.open("", "_blank");
     try {
-      const file = await apiClient.getPaymentReceiptPdfFile(r.payment._id, r.payment.paymentId);
+      const file = await apiClient.getPaymentReceiptPdfFile(r.payment._id, (r.payment.receiptNumber || r.payment.paymentId));
       const url = URL.createObjectURL(file.blob);
       if (tab) tab.location.href = url; else window.open(url, "_blank");
       setTimeout(() => URL.revokeObjectURL(url), 60_000);
@@ -148,7 +148,7 @@ export default function PaymentCollections() {
     {
       id: "customer",
       header: "Customer",
-      cell: (r) => <EntityCell avatar={r.payment?.customerName || "?"} title={r.payment?.customerName || "—"} subtitle={<span className="font-mono">{r.payment?.paymentId || "—"}</span>} />,
+      cell: (r) => <EntityCell avatar={r.payment?.customerName || "?"} title={r.payment?.customerName || "—"} subtitle={<span className="font-mono">{(r.payment?.receiptNumber || r.payment?.paymentId) || "—"}</span>} />,
       className: "min-w-[200px]"
     },
     {
@@ -235,7 +235,7 @@ export default function PaymentCollections() {
           rowKey={(r) => r._id}
           loading={loading}
           actions={(r) => [{ label: "Preview receipt", icon: Eye, onClick: () => previewReceipt(r), hidden: !r.payment }]}
-          actionsLabel={(r) => `Actions for ${r.payment?.paymentId || "payment"}`}
+          actionsLabel={(r) => `Actions for ${(r.payment?.receiptNumber || r.payment?.paymentId) || "payment"}`}
           mobile={(r) => (
             <div className="space-y-1">
               <div className="flex items-center justify-between gap-3">

@@ -121,7 +121,8 @@ function validateRules(rawRules, { gstRate, unit }) {
       salesType: raw.salesType ? String(raw.salesType).trim() : undefined,
       slabs,
       minimumQuantity: num(raw.minimumQuantity) || undefined,
-      minimumAmount: num(raw.minimumAmount) || undefined
+      minimumAmount: num(raw.minimumAmount) || undefined,
+      belowFirstSlab: raw.belowFirstSlab === 'refuse' ? 'refuse' : undefined
     });
   });
   return { rules, errors };
@@ -143,12 +144,23 @@ function resolveRule(rules, { customerId, partyType, salesType } = {}) {
   return best;
 }
 
+/** Every rule whose keys match the context, most specific first. */
+function applicableRules(rules, { customerId, partyType, salesType } = {}) {
+  return (rules || []).filter((r) => {
+    if (r.customerId && String(r.customerId) !== String(customerId || '')) return false;
+    if (r.partyType && r.partyType !== partyType) return false;
+    if (r.salesType && String(r.salesType).toLowerCase() !== String(salesType || '').toLowerCase()) return false;
+    return true;
+  }).sort((a, b) => ruleScore(b) - ruleScore(a));
+}
+
 /** The slab for a quantity/area, or null when it is beyond the last closed slab. */
-function pickSlab(slabs, qty) {
+function pickSlab(slabs, qty, { strict = false } = {}) {
   const sorted = [...(slabs || [])].sort((a, b) => a.from - b.from);
   let chosen = null;
   for (const s of sorted) if (s.from <= qty) chosen = s;
-  if (!chosen) chosen = sorted[0] || null; // below the first slab: the first slab's rate (quantity under its start)
+  // Below the first slab: its rate applies, unless the rule says to refuse (items sold from a minimum quantity).
+  if (!chosen) chosen = strict ? null : sorted[0] || null;
   if (!chosen) return null;
   if (chosen.to !== null && qty > chosen.to && chosen === sorted[sorted.length - 1]) return null;
   return chosen;
@@ -196,24 +208,42 @@ function priceLine({ product, ctx = {}, line = {}, isInterState = false }) {
   result.area = area;
   result.basis = basis;
 
-  const rule = resolveRule(product.rules, ctx);
-  if (!rule) {
+  // An approved quotation's commercial terms are copied, not re-derived: its
+  // rate (exclusive of GST), without the master's minimums or slab changes.
+  const quoted = line.quoted && Number.isFinite(Number(line.quoted.rate)) && Number(line.quoted.rate) >= 0 ? line.quoted : null;
+
+  // Precedence (docs/pricing-engine.md): the most specific rule that HAS a rate
+  // for this quantity/area — customer, then customer category (party type), then
+  // sales type, then the product's default rule. A more specific rule that does
+  // not cover the quantity falls through to the next one.
+  const candidates = applicableRules(product.rules, ctx);
+  if (!candidates.length) {
     warnings.push({ code: 'NO_RATE', message: `No rate is configured for ${product.productName} for this customer / party type / sales type, and there is no default rate` });
     return result;
   }
-
+  let rule = null;
+  let slab = null;
   let billable = basis;
-  if (rule.minimumQuantity && billable < rule.minimumQuantity) {
-    adjustments.push({ type: 'minimum_quantity', message: `Billed at the minimum quantity ${rule.minimumQuantity} (ordered ${basis})`, from: basis, to: rule.minimumQuantity });
-    billable = rule.minimumQuantity;
+  let firstTried = null;
+  for (const c of candidates) {
+    let b = basis;
+    if (!quoted && c.minimumQuantity && b < c.minimumQuantity) b = c.minimumQuantity;
+    const hit = pickSlab(c.slabs, b, { strict: c.belowFirstSlab === 'refuse' });
+    if (hit) { rule = c; slab = hit; billable = b; break; }
+    if (!firstTried) firstTried = { c, b };
   }
-  result.billableBasis = billable;
-
-  const slab = pickSlab(rule.slabs, billable);
   if (!slab) {
-    warnings.push({ code: 'OUT_OF_RANGE', message: `${billable} is above the highest configured slab for ${product.productName}; add an open-ended slab` });
+    const lowest = [...(firstTried.c.slabs || [])].sort((x, y) => x.from - y.from)[0];
+    result.billableBasis = firstTried.b;
+    warnings.push(lowest && firstTried.b < lowest.from
+      ? { code: 'BELOW_MINIMUM', message: `${product.productName} is sold from a minimum of ${lowest.from}` }
+      : { code: 'OUT_OF_RANGE', message: `${firstTried.b} is above the highest configured slab for ${product.productName}; add an open-ended slab` });
     return result;
   }
+  if (!quoted && rule.minimumQuantity && basis < rule.minimumQuantity) {
+    adjustments.push({ type: 'minimum_quantity', message: `Billed at the minimum quantity ${rule.minimumQuantity} (ordered ${basis})`, from: basis, to: rule.minimumQuantity });
+  }
+  result.billableBasis = billable;
 
   const gstRate = product.taxExempt ? 0 : num(product.gstRate);
   const cessRate = product.taxExempt ? 0 : num(product.cessRate);
@@ -226,7 +256,8 @@ function priceLine({ product, ctx = {}, line = {}, isInterState = false }) {
   // A permitted manual rate replaces the slab rate (same basis as the slab).
   let enteredRate = slab.rateBasis === 'inclusive' ? slab.inclusiveRate : slab.exclusiveRate;
   let overridden = null;
-  if (line.rateOverride && line.rateOverride.rate !== undefined && line.rateOverride.rate !== null && line.rateOverride.rate !== '') {
+  if (quoted) enteredRate = Number(quoted.rate);
+  else if (line.rateOverride && line.rateOverride.rate !== undefined && line.rateOverride.rate !== null && line.rateOverride.rate !== '') {
     const o = Number(line.rateOverride.rate);
     if (!Number.isFinite(o) || o < 0) { warnings.push({ code: 'BAD_OVERRIDE', message: 'The overridden rate must be 0 or more' }); return result; }
     overridden = { original: enteredRate, rate: o, basis: slab.rateBasis, reason: String(line.rateOverride.reason || '').trim() };
@@ -234,7 +265,8 @@ function priceLine({ product, ctx = {}, line = {}, isInterState = false }) {
   }
   result.rate = enteredRate;
 
-  const inclusive = slab.rateBasis === 'inclusive';
+  const inclusive = !quoted && slab.rateBasis === 'inclusive';
+  if (quoted) { result.rateBasis = 'exclusive'; result.exclusiveRate = enteredRate; result.inclusiveRate = round4(enteredRate * (1 + gstRate / 100 + cessRate / 100)); }
   let grossTaxable;
   let inclusiveExactTotal = null;
   if (inclusive) {
@@ -243,7 +275,7 @@ function priceLine({ product, ctx = {}, line = {}, isInterState = false }) {
   } else {
     grossTaxable = round2(billable * enteredRate);
   }
-  if (rule.minimumAmount && grossTaxable < rule.minimumAmount) {
+  if (!quoted && rule.minimumAmount && grossTaxable < rule.minimumAmount) {
     adjustments.push({ type: 'minimum_amount', message: `Billed at the minimum amount ₹${rule.minimumAmount} (calculated ₹${grossTaxable})`, from: grossTaxable, to: rule.minimumAmount });
     grossTaxable = round2(rule.minimumAmount);
     inclusiveExactTotal = null;
@@ -284,8 +316,10 @@ function priceLine({ product, ctx = {}, line = {}, isInterState = false }) {
     minimums: { quantity: rule.minimumQuantity || null, amount: rule.minimumAmount || null },
     gstRate, cessRate, taxExempt: !!product.taxExempt,
     basis, billableBasis: billable, unit,
-    rateUsed: enteredRate, rateBasis: slab.rateBasis,
+    rateUsed: enteredRate, rateBasis: quoted ? 'exclusive' : slab.rateBasis,
+    source: overridden ? 'manual_override' : quoted ? 'quotation' : rule.customerId ? 'customer_rate' : rule.partyType ? 'customer_category_rate' : rule.salesType ? 'sales_type_rate' : 'standard_rate',
     override: overridden,
+    quotation: quoted ? { number: quoted.number, quotationId: quoted.quotationId, lineIndex: quoted.lineIndex, rate: Number(quoted.rate), quantity: quoted.quantity } : null,
     adjustments,
     calculatedAt: new Date().toISOString()
   };
@@ -335,8 +369,10 @@ function priceOrder({ lines, otherCharges = [], isInterState = false, advance = 
   const sgst = round2(splits.reduce((s, x) => s + x.sgstAmount, 0));
   const igst = round2(splits.reduce((s, x) => s + x.igstAmount, 0));
   const raw = round2(taxableAmount + cgst + sgst + igst + round2(cess) + round2(nonTaxable));
-  const total = Math.round(raw);
-  const roundOff = round2(total - raw);
+  // No whole-rupee round-off: estimates, quotations, orders and invoices all
+  // total to the paisa, so a document converted down the chain keeps its value.
+  const total = raw;
+  const roundOff = 0;
   const adv = round2(Math.max(0, num(advance)));
   return {
     taxableAmount, cgst, sgst, igst, cess: round2(cess), nonTaxableAmount: round2(nonTaxable),
@@ -350,5 +386,5 @@ module.exports = {
   UNITS, round2, round4,
   inclusiveFromExclusive, exclusiveFromInclusive, completeSlab,
   validateSlabs, validateRules, ruleKey, ruleScore,
-  resolveRule, pickSlab, areaOf, priceLine, priceOrder
+  resolveRule, applicableRules, pickSlab, areaOf, priceLine, priceOrder
 };

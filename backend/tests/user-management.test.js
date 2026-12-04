@@ -38,7 +38,7 @@ describe('roles', () => {
     expect(second.status).toBe(200);
     const res = await as('admin').get('/api/access-roles');
     const names = res.body.data.roles.map((r) => r.name);
-    expect(names).toEqual(['Shop manager', 'Accountant', 'Front desk', 'Designer', 'Press operator', 'Dispatch']);
+    expect(names).toEqual(['Shop manager', 'Accountant', 'Front desk', 'Designer', 'Printing team', 'Press operator', 'Dispatch']);
     expect(res.body.data.customCount).toBe(3);
     expect(res.body.data.ownerCount).toBe(1);
   });
@@ -91,7 +91,9 @@ describe('giving people a role', () => {
     expect([...u.permissions].sort()).toEqual([...designer.permissions].sort());
 
     expect((await as('staff1').get('/api/jobs')).status).toBe(200);
-    expect((await as('staff1').get('/api/invoices')).status).toBe(403);
+    // Designers read bills (their jobs' bills, read-only) but cannot make or change them.
+    expect((await as('staff1').get('/api/invoices')).status).toBe(200);
+    expect((await as('staff1').post('/api/invoices', {})).status).toBe(403);
   });
 
   test('editing the role updates everyone who holds it', async () => {

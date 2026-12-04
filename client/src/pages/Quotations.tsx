@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Ban, CheckCircle, ClipboardList, Download, Lock, Mail, MessageSquare, Pencil, Plus, Printer, Receipt, RotateCcw, Send, TimerOff, Trash2, XCircle } from "lucide-react";
+import { Ban, CheckCircle, ClipboardList, Workflow, Download, Lock, Mail, MessageSquare, Pencil, Plus, Printer, Receipt, RotateCcw, Send, TimerOff, Trash2, XCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { EmptyState } from "@/components/common/EmptyState";
@@ -14,6 +14,7 @@ import { useToast } from "@/hooks/use-toast";
 import apiClient from "@/lib/apiClient";
 import { preparePrintingWhenIdle, printOutcomeMessage, printPdf, saveFile } from "@/lib/printPdf";
 import { bulkQuotationPdf } from "@/lib/bulkPdf";
+import { QuotationSavedDialog } from "@/components/quotations/QuotationSavedDialog";
 import { InvoiceSavedDialog, savedInvoiceId, type SavedInvoice } from "@/components/invoices/InvoiceSavedDialog";
 import { daysUntil, fmtDate, formatINR, plural } from "@/lib/format";
 
@@ -75,6 +76,7 @@ export default function Quotations() {
   const [busy, setBusy] = useState(false);
   const [deleting, setDeleting] = useState<Quotation | null>(null);
   const [editing, setEditing] = useState<QuotationRecord | null>(null);
+  const [viewing, setViewing] = useState<Quotation | null>(null);
   const [converted, setConverted] = useState<{ invoice: SavedInvoice; from: string } | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [bulkBusy, setBulkBusy] = useState(false);
@@ -85,6 +87,7 @@ export default function Quotations() {
   const canSend = hasPermission("Quotations: Send Email");
   const canStatus = hasPermission("Quotations: Change Status");
   const canConvert = hasPermission("Quotations: Convert to Invoice");
+  const canMakeOrder = hasPermission("Sales Orders: Create & Edit");
   const canWhatsApp = hasPermission("WhatsApp: Send Messages");
 
   const load = useCallback(async () => {
@@ -231,6 +234,13 @@ export default function Quotations() {
       { label: "Email to customer", icon: Mail, onClick: () => setEmailing(q), hidden: !canSend || finished },
       { label: "Send on WhatsApp", icon: MessageSquare, onClick: () => setWhatsapping(q), hidden: !canWhatsApp || finished },
       {
+        label: "Convert to sales order",
+        icon: Workflow,
+        onClick: () => navigate(`/sales-orders?fromQuotation=${encodeURIComponent(q.quotationNumber)}`),
+        hidden: !canMakeOrder || !["approved", "sent", "draft"].includes(q.status),
+        separated: true
+      },
+      {
         label: "Convert to invoice",
         icon: Receipt,
         onClick: () => setConverting(q),
@@ -260,7 +270,7 @@ export default function Quotations() {
       id: "number",
       header: "Quotation",
       cell: (q) => (
-        <EntityCell title={q.quotationNumber} mono subtitle={(q.design_charge || 0) > 0 ? `Design charge ${formatINR(q.design_charge || 0)}` : undefined} />
+        <EntityCell title={<button type="button" className="font-mono text-primary underline-offset-2 hover:underline focus-visible:underline" aria-label={`Open quotation ${q.quotationNumber}`} onClick={() => (canEdit && EDITABLE.includes(q.status) ? startEdit(q) : setViewing(q))}>{q.quotationNumber}</button>} mono subtitle={(q.design_charge || 0) > 0 ? `Design charge ${formatINR(q.design_charge || 0)}` : undefined} />
       ),
       sortValue: (q) => q.quotationNumber,
       className: "min-w-[190px]"
@@ -426,6 +436,7 @@ export default function Quotations() {
         </DataCard>
       </div>
 
+      <QuotationSavedDialog quotation={viewing} title={viewing ? `Quotation ${viewing.quotationNumber}` : undefined} onClose={() => setViewing(null)} onSent={load} />
       <CreateQuotationDialog
         quotation={editing}
         open={!!editing}

@@ -128,13 +128,13 @@ export function InvoiceSavedDialog({
           }}
           title="Payment recorded"
           details={[
-            { label: "Receipt no.", value: receipt.paymentId, mono: true },
+            { label: "Receipt no.", value: (receipt.receiptNumber || receipt.paymentId), mono: true },
             { label: "Invoice", value: number, mono: true },
             { label: "Amount received", value: formatINR(receipt.amount), strong: true }
           ]}
           documentKey={receipt._id}
-          documentName={`Receipt ${receipt.paymentId}`}
-          loadPdf={(signal) => apiClient.getPaymentReceiptPdfFile(receipt._id, receipt.paymentId, signal)}
+          documentName={`Receipt ${(receipt.receiptNumber || receipt.paymentId)}`}
+          loadPdf={(signal) => apiClient.getPaymentReceiptPdfFile(receipt._id, (receipt.receiptNumber || receipt.paymentId), signal)}
         />
       )}
       {/* The existing send flow: the invoice, opened on the chosen channel's form. */}

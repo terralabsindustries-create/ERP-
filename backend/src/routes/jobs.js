@@ -9,7 +9,7 @@ const { protect } = require('../middleware/auth');
 const { requirePermission, userCan } = require('../middleware/requirePermission');
 const Task = require('../models/Task');
 const { isSameOrgUser, orgScope } = require('../utils/accessScope');
-const { jobScope } = require('../utils/jobAccess');
+const { jobScope, jobWorkScope, ownJobsOnly } = require('../utils/jobAccess');
 const { notify } = require('../utils/notify');
 const { HSN_PATTERN, priceLine, parseGstRate, round2 } = require('../utils/billing');
 
@@ -29,10 +29,11 @@ function jobItems(items) {
       const quantity = Number(item.quantity) > 0 ? Number(item.quantity) : 1;
       const unit = item.unit === 'sqm' ? 'sqm' : 'sqft';
       const p = priceLine({ quantity, unitPrice: item.unitPrice, unit, length: item.length, width: item.width });
-      return { ...item, quantity, unit, totalSquareFeet: p.totalArea, itemTotal: withGst(p.amount) };
+      // Inches are kept only as how sq ft dimensions were entered (stored in feet).
+      return { ...item, quantity, unit, totalSquareFeet: p.totalArea, itemTotal: withGst(p.amount), dimensionUnit: unit === 'sqft' && item.dimensionUnit === 'in' ? 'in' : undefined };
     }
     const p = priceLine({ quantity: item.quantity, unitPrice: item.unitPrice });
-    return { ...item, totalSquareFeet: 0, itemTotal: withGst(p.amount) };
+    return { ...item, totalSquareFeet: 0, itemTotal: withGst(p.amount), dimensionUnit: undefined };
   });
 }
 
@@ -64,6 +65,7 @@ function billedFieldsChanged(job, body) {
   return changed;
 }
 
+const { assertProofGate, proofSummary, ProofGateError } = require('../services/proofGate');
 const router = express.Router();
 
 // Validation rules
@@ -134,7 +136,9 @@ router.get('/', protect, [
     
     // Only the job tickets this login may see (utils/jobAccess.js); search,
     // filters, the count and the pages all stay inside them.
-    const query = { ...jobScope(req.user) };
+    // Logins that see only their own also see the job tickets assigned to them
+    // (jobWorkScope); that $or goes inside $and so search's $or cannot replace it.
+    const query = ownJobsOnly(req.user) ? { ...require('../utils/accessScope').orgScope(req.user) } : { ...jobScope(req.user) };
 
     if (status && status !== 'all') {
       query.status = status;
@@ -182,6 +186,7 @@ router.get('/', protect, [
         ...(customerIds.length ? [{ customerId: { $in: customerIds } }] : [])
       ] });
     }
+    if (ownJobsOnly(req.user)) and.unshift({ $or: [{ userId: req.user._id }, { 'assignedTo.handlerId': req.user._id }] });
     if (and.length) query.$and = and;
     
     // Calculate pagination
@@ -409,11 +414,12 @@ router.get('/stats/summary', protect, async (req, res) => {
 //          counts per stage (utils/jobMetrics.js — the one definition both
 //          screens use), every open job as a card, and the latest deliveries.
 // @access  Private (Jobs and the other job readers, see app.js)
-const BOARD_FIELDS = 'title status priority dueDate customerId customerName printSpecs.paperType printSpecs.quantity printSpecs.printSize assignedTo.handlerName createdAt updatedAt';
+const BOARD_FIELDS = 'title status priority dueDate customerId customerName printSpecs.paperType printSpecs.gsm printSpecs.lamination printSpecs.finishing printSpecs.quantity printSpecs.printSize printSpecs.lines.product assignedTo.handlerName createdAt updatedAt';
 const BOARD_LIMIT = 2000;
 router.get('/board', protect, async (req, res) => {
   try {
-    const scope = jobScope(req.user);
+    // Own and assigned jobs for own-records logins, like the job list.
+    const scope = jobWorkScope(req.user);
     const { pipelineSummary, CLOSED } = require('../utils/jobMetrics');
     const [summary, open, delivered] = await Promise.all([
       pipelineSummary(Job, scope),
@@ -446,7 +452,7 @@ router.get('/board', protect, async (req, res) => {
 
 router.get('/:id', protect, async (req, res) => {
   try {
-    const findQuery = { _id: req.params.id, ...jobScope(req.user) };
+    const findQuery = { $and: [{ _id: req.params.id }, jobWorkScope(req.user)] };
     const job = await Job.findOne(findQuery)
       .populate('customerId', 'name email phone address company')
       .populate('assignedTo.handlerId', 'fullName')
@@ -499,7 +505,14 @@ router.post('/', protect, requirePermission('Jobs: Create & Edit'), jobValidatio
     }
 
     // The creator is the authenticated login, never a value from the request.
-    const { userId: _userId, createdBy: _createdBy, dataScope: _dataScope, ...fields } = req.body;
+    // A new job cannot start at Proof Approved or later: that needs a proof (or a recorded exemption) first.
+    {
+      const { ORDER } = require('../services/proofGate');
+      if (req.body.status && ORDER.indexOf(req.body.status) >= ORDER.indexOf('design_approved')) {
+        return res.status(409).json({ status: 'error', code: 'PROOF_APPROVAL_REQUIRED', message: 'A new job ticket cannot start at Proof Approved or later. Create it, then upload the artwork and get the proof approved.' });
+      }
+    }
+    const { userId: _userId, createdBy: _createdBy, dataScope: _dataScope, proofExemption: _px, skipProof: _sp, skipProofReason: _spr, ...fields } = req.body;
     const jobData = {
       ...fields,
       createdBy: req.user._id,
@@ -565,7 +578,7 @@ router.post('/', protect, requirePermission('Jobs: Create & Edit'), jobValidatio
 // @access  Private
 router.put('/:id', protect, requirePermission('Jobs: Create & Edit'), jobValidation, validate, async (req, res) => {
   try {
-    const findQuery = { _id: req.params.id, ...jobScope(req.user) };
+    const findQuery = { $and: [{ _id: req.params.id }, jobWorkScope(req.user)] };
     const job = await Job.findOne(findQuery);
 
     if (!job) {
@@ -616,7 +629,22 @@ router.put('/:id', protect, requirePermission('Jobs: Create & Edit'), jobValidat
 
     // Prepare update data. Who created the job and which business it belongs
     // to never change on an edit, whoever makes it.
-    const { userId: _userId, createdBy: _createdBy, dataScope: _dataScope, _id: _jobId, ...changes } = req.body;
+    const { userId: _userId, createdBy: _createdBy, dataScope: _dataScope, _id: _jobId, billingHold: _hold, proofExemption: _px, ...changes } = req.body;
+    // Moving the job to another stage is "Jobs: Change Status", not an edit.
+    if (changes.status !== undefined && changes.status !== job.status && !userCan(req.user, 'Jobs: Change Status')) {
+      return res.status(403).json({ status: 'error', code: 'PERMISSION_DENIED', required: 'Jobs: Change Status', message: 'You can edit this job ticket but not change its stage.' });
+    }
+    // Moving to Proof Approved (or later) through the edit form passes the same proof gate.
+    if (changes.status !== undefined && changes.status !== job.status) {
+      try {
+        const gate = await assertProofGate({ job, to: changes.status, user: req.user, scope: jobScope(req.user), exemption: { requested: req.body.skipProof === true, reason: req.body.skipProofReason } });
+        if (gate.exempted && !gate.existing) changes.proofExemption = { active: true, reason: gate.reason, by: req.user._id, byName: req.user.fullName, at: new Date() };
+      } catch (e) {
+        if (e instanceof ProofGateError) return res.status(e.status).json({ status: 'error', code: e.code, message: e.message, ...(e.extra || {}) });
+        throw e;
+      }
+    }
+    delete changes.skipProof; delete changes.skipProofReason; delete changes.proofExemption_;
     const updateData = {
       ...changes,
       // Explicitly handle items array
@@ -680,6 +708,217 @@ router.put('/:id', protect, requirePermission('Jobs: Create & Edit'), jobValidat
 // @route   DELETE /api/jobs/:id
 // @desc    Delete job (hard delete)
 // @access  Private
+// @route   GET /api/jobs/:id/pdf?prices=0&download=1
+// @desc    Printable job ticket (compact ruled table, services/jobTicketPdf.js)
+// @access  Anyone who may see the job; rates and amounts need "Jobs: Create & Edit"
+//          or invoicing rights, and can be left off with prices=0 (shop floor).
+router.get('/:id/pdf', protect, async (req, res) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ status: 'error', message: 'Job not found' });
+    const job = await Job.findOne({ $and: [{ _id: req.params.id }, jobWorkScope(req.user)] })
+      .populate('customerId', 'name phone email address gstNumber')
+      .populate('createdBy', 'fullName')
+      .lean();
+    if (!job) return res.status(404).json({ status: 'error', message: 'Job not found' });
+    const mayPrice = userCan(req.user, 'Jobs: Create & Edit') || userCan(req.user, 'Invoicing');
+    const showPrices = mayPrice && req.query.prices !== '0';
+    const { getCompanyInfo } = require('./invoices');
+    const company = await getCompanyInfo(req.user).catch(() => null);
+    const { jobTicketPdf, jobNo } = require('../services/jobTicketPdf');
+    const doc = jobTicketPdf(job, company?.isConfigured ? company : null, { showPrices });
+    const name = `Job_ticket_${jobNo(job)}.pdf`.replace(/[^\w.-]+/g, '_');
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `${req.query.download === '1' ? 'attachment' : 'inline'}; filename="${name}"`);
+    doc.pipe(res);
+    doc.end();
+  } catch (error) {
+    console.error('Job ticket PDF error:', error);
+    if (!res.headersSent) res.status(500).json({ status: 'error', message: 'Could not prepare the job ticket' });
+  }
+});
+
+// @route   POST /api/jobs/:id/billing-hold   { hold: true|false, reason }
+// @desc    Mark a job "Not billed – do not invoice", or lift that (utils/jobBillingHold.js)
+// @access  "Jobs: Billing Hold" (module guard and here)
+router.post('/:id/billing-hold', protect, requirePermission('Jobs: Billing Hold'), [
+  body('hold').isBoolean().withMessage('hold must be true or false').toBoolean(),
+  body('reason').if(body('hold').equals('true')).isString().trim().isLength({ min: 3, max: 300 }).withMessage('Give a reason (3–300 characters)'),
+  body('reason').optional({ values: 'falsy' }).isString().trim().isLength({ max: 300 })
+], validate, async (req, res) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ status: 'error', message: 'Job not found' });
+    const job = await Job.findOne({ _id: req.params.id, ...jobScope(req.user) });
+    if (!job) return res.status(404).json({ status: 'error', message: 'Job not found' });
+    const hold = req.body.hold === true;
+    const now = new Date();
+    const who = req.user.fullName || req.user.email;
+    if (hold) {
+      job.billingHold = { active: true, reason: req.body.reason, setBy: req.user._id, setByName: who, setAt: now };
+    } else {
+      if (!job.billingHold?.active) return res.status(409).json({ status: 'error', code: 'NOT_ON_HOLD', message: 'This job is not marked "do not invoice".' });
+      job.billingHold.active = false;
+      job.billingHold.clearedBy = req.user._id;
+      job.billingHold.clearedByName = who;
+      job.billingHold.clearedAt = now;
+    }
+    await job.save();
+    ActivityLog.logActivity({
+      action: hold ? 'Job Marked Not Billed' : 'Job Billing Hold Removed',
+      description: hold ? `${job.title} marked "Not billed – do not invoice": ${req.body.reason}` : `${job.title} can be invoiced again${req.body.reason ? `: ${req.body.reason}` : ''}`,
+      entityType: 'job',
+      entityId: job._id,
+      entityName: job.title,
+      performedBy: req.user._id,
+      performedByName: who,
+      actionType: 'update',
+      severity: 'medium',
+      reason: req.body.reason || undefined,
+      userId: req.user._id,
+      dataScope: req.user.dataScope
+    }).catch((err) => console.error('Activity log (billing hold) failed:', err.message));
+    res.json({ status: 'success', message: hold ? 'Marked "Not billed – do not invoice"' : 'The job can be invoiced again', data: { billingHold: job.billingHold } });
+  } catch (error) {
+    console.error('Billing hold error:', error);
+    res.status(500).json({ status: 'error', message: 'Could not change the billing hold' });
+  }
+});
+
+// @route   GET /api/jobs/:id/notify-ready
+// @desc    What "Tell the customer" will do for this job: whether WhatsApp
+//          sends an approved template or free text (24-hour window), and the
+//          WhatsApp notices already sent with their latest delivery status.
+// @access  Anyone who can open the job
+router.get('/:id/notify-ready', protect, async (req, res) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ status: 'error', message: 'Job not found' });
+    const job = await Job.findOne({ $and: [{ _id: req.params.id }, jobWorkScope(req.user)] }, { readyNotices: 1 }).lean();
+    if (!job) return res.status(404).json({ status: 'error', message: 'Job not found' });
+    const { businessSettings } = require('../utils/businessSettings');
+    const settings = await businessSettings(req.user);
+    const wa = settings.whatsappIntegration || {};
+    const tpl = require('../services/jobReadyWhatsApp').templateConfig(settings);
+    res.json({
+      status: 'success',
+      data: {
+        whatsapp: {
+          connected: !!(wa.enabled && wa.phoneNumberId && wa.accessToken),
+          mode: tpl ? 'template' : 'text',
+          template: tpl ? { name: tpl.name, language: tpl.language } : null
+        },
+        notices: [...(job.readyNotices || [])].reverse()
+      }
+    });
+  } catch (error) {
+    console.error('Notify-ready options error:', error);
+    res.status(500).json({ status: 'error', message: 'Could not load the notification options' });
+  }
+});
+
+// @route   POST /api/jobs/:id/notify-ready   { channels: ['whatsapp','email'], message? }
+// @desc    Tell the customer their work is ready, through the business's
+//          WhatsApp Business and email set-up. Each channel reports what really
+//          happened: sent, not_configured, no_contact or failed — nothing is
+//          reported as sent unless the provider accepted it.
+// @access  "Jobs: Change Status" (the printing team)
+router.post('/:id/notify-ready', protect, requirePermission('Jobs: Change Status'), [
+  body('channels').isArray({ min: 1 }).withMessage('Choose WhatsApp and/or email'),
+  body('channels.*').isIn(['whatsapp', 'email']).withMessage('Channels are whatsapp and email'),
+  body('message').optional({ values: 'falsy' }).isString().trim().isLength({ max: 1000 })
+], validate, async (req, res) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ status: 'error', message: 'Job not found' });
+    const job = await Job.findOne({ $and: [{ _id: req.params.id }, jobWorkScope(req.user)] }).populate('customerId', 'name phone email').lean();
+    if (!job) return res.status(404).json({ status: 'error', message: 'Job not found' });
+    if (!['completed', 'delivered'].includes(job.status)) {
+      return res.status(409).json({ status: 'error', code: 'JOB_NOT_COMPLETE', message: 'Mark the job complete (Ready to dispatch) before telling the customer.' });
+    }
+    const { businessSettings } = require('../utils/businessSettings');
+    const settings = await businessSettings(req.user);
+    const company = settings.companyName || req.user.companyName || 'us';
+    const customer = job.customerId || {};
+    const text = req.body.message || `Hello ${customer.name || job.customerName || ''}, your job "${job.title}" is complete and ready. Thank you — ${company}.`;
+    const results = {};
+    for (const channel of [...new Set(req.body.channels)]) {
+      if (channel === 'whatsapp') {
+        const wa = settings.whatsappIntegration;
+        const phone = customer.phone || job.customerPhone;
+        if (!wa?.enabled || !wa?.phoneNumberId || !wa?.accessToken) results.whatsapp = { status: 'not_configured', message: 'WhatsApp Business is not connected (Settings > WhatsApp). Nothing was sent.' };
+        else if (!phone) results.whatsapp = { status: 'no_contact', message: 'The customer has no phone number.' };
+        else {
+          const { sendWhatsAppMessage, buildTemplateVariables } = require('../utils/metaWhatsApp');
+          const ready = require('../services/jobReadyWhatsApp');
+          const { jobNo } = require('../services/jobTicketPdf');
+          // An approved template reaches the customer at any time; free text
+          // only within 24 hours of their last message (see services/jobReadyWhatsApp).
+          const tpl = ready.templateConfig(settings);
+          const metaPayload = tpl ? {
+            templateName: tpl.name, languageCode: tpl.language,
+            variables: buildTemplateVariables(tpl.mapping, ready.jobContext(job, customer, company, jobNo(job)))
+          } : null;
+          const via = tpl ? 'template' : 'text';
+          const r = await sendWhatsAppMessage(phone, text, metaPayload, wa, { invoiceNumber: `job:${job._id}` });
+          if (r.success || r.messageId) {
+            await ready.recordNotice(Job, job._id, ready.noticeFrom(r, { via, template: tpl?.name, byName: req.user.fullName }))
+              .catch((err) => console.error('Recording the job-ready notice failed:', err.message));
+          }
+          if (!r.success) results.whatsapp = { status: 'failed', via, template: tpl?.name, message: r.error || 'WhatsApp did not accept the message.' };
+          else if (tpl) {
+            results.whatsapp = {
+              status: 'accepted', via, template: tpl.name, messageId: r.messageId,
+              message: `WhatsApp accepted the approved template "${tpl.name}". It is not confirmed delivered yet; the job shows delivered (or why it failed) when WhatsApp reports it.`
+            };
+          }
+          else {
+            results.whatsapp = {
+              status: 'accepted', via, messageId: r.messageId,
+              message: 'WhatsApp took this as a free-text message. It is delivered only if the customer has messaged you in the last 24 hours; the job shows the outcome when WhatsApp reports it. Choose an approved "job ready" template in Settings > WhatsApp to reach customers at any time.'
+            };
+          }
+          if (tpl && req.body.message) results.whatsapp.note = 'WhatsApp used your approved template; the typed message went by email only.';
+        }
+      }
+      if (channel === 'email') {
+        const mailer = require('../utils/mailer');
+        if (!customer.email) results.email = { status: 'no_contact', message: 'The customer has no email address.' };
+        else {
+          try {
+            const info = await mailer.createTransporter().sendMail({
+              from: mailer.getFromAddress(company), to: customer.email, replyTo: req.user.email,
+              subject: `Your job "${job.title}" is ready`, text
+            });
+            results.email = { status: 'sent', messageId: info.messageId };
+          } catch (error) {
+            const notConfigured = error.code === 'EMAIL_NOT_CONFIGURED' || error.name === 'EmailNotConfiguredError';
+            results.email = { status: notConfigured ? 'not_configured' : 'failed', message: notConfigured ? 'Email is not set up on the server. Nothing was sent.' : mailer.describeMailError ? mailer.describeMailError(error).message || error.message : error.message };
+          }
+        }
+      }
+    }
+    // "accepted" = handed to WhatsApp as free text, delivery not yet known.
+    const sent = Object.entries(results).filter(([, r]) => r.status === 'sent').map(([c]) => c);
+    const accepted = Object.entries(results).filter(([, r]) => r.status === 'accepted').map(([c]) => c);
+    const anyOut = sent.length + accepted.length > 0;
+    ActivityLog.logActivity({
+      action: 'Customer Notified Job Ready',
+      description: `${job.title}: ${Object.entries(results).map(([c, r]) => `${c} ${r.status}`).join(', ')}`,
+      entityType: 'job', entityId: job._id, entityName: job.title,
+      performedBy: req.user._id, performedByName: req.user.fullName, actionType: 'send', severity: 'low',
+      userId: req.user._id, dataScope: req.user.dataScope
+    }).catch((err) => console.error('Activity log (notify ready) failed:', err.message));
+    const parts = [sent.length && `Sent by ${sent.join(' and ')}`, accepted.length && 'WhatsApp accepted it; delivery not confirmed yet'].filter(Boolean);
+    res.status(anyOut ? 200 : 502).json({
+      status: anyOut ? 'success' : 'error',
+      code: anyOut ? undefined : 'NOT_SENT',
+      message: anyOut ? parts.join('. ') : 'The customer was not notified.',
+      data: { results },
+      ...(anyOut ? {} : { details: { results } })
+    });
+  } catch (error) {
+    console.error('Notify ready error:', error);
+    res.status(500).json({ status: 'error', message: 'Could not notify the customer' });
+  }
+});
+
 router.delete('/:id', protect, requirePermission('Jobs: Delete'), async (req, res) => {
   try {
     const findQuery = { _id: req.params.id, ...jobScope(req.user) };
@@ -723,6 +962,22 @@ router.delete('/:id', protect, requirePermission('Jobs: Delete'), async (req, re
   }
 });
 
+// @route   GET /api/jobs/:id/proof-status
+// @desc    Whether the job may move to Proof Approved: its latest proof, and any exemption on record.
+router.get('/:id/proof-status', protect, async (req, res) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ status: 'error', message: 'Job not found' });
+    const job = await Job.findOne({ $and: [{ _id: req.params.id }, jobWorkScope(req.user)] }).select('status proofExemption').lean();
+    if (!job) return res.status(404).json({ status: 'error', message: 'Job not found' });
+    const proof = await proofSummary(job._id, jobScope(req.user));
+    const e = job.proofExemption?.active ? job.proofExemption : null;
+    res.json({ status: 'success', data: { proof, exemption: e && { reason: e.reason, byName: e.byName, at: e.at }, canExempt: userCan(req.user, 'Jobs: Proof Exemption'), gateApplies: !e && !proof.approved } });
+  } catch (error) {
+    console.error('Proof status error:', error);
+    res.status(500).json({ status: 'error', message: 'Could not read the proof status' });
+  }
+});
+
 // @route   POST /api/jobs/:id/update-status
 // @desc    Update job status
 // @access  Private
@@ -737,7 +992,7 @@ router.post('/:id/update-status', protect, requirePermission('Jobs: Change Statu
   try {
     const { status, remarks } = req.body;
 
-    const findQuery = { _id: req.params.id, ...jobScope(req.user) };
+    const findQuery = { $and: [{ _id: req.params.id }, jobWorkScope(req.user)] };
     const job = await Job.findOne(findQuery);
 
     if (!job) {
@@ -747,6 +1002,18 @@ router.post('/:id/update-status', protect, requirePermission('Jobs: Change Statu
       });
     }
 
+    // Proof approval gate (services/proofGate.js): no approved status without an approved proof.
+    let gate;
+    try {
+      gate = await assertProofGate({ job, to: status, user: req.user, scope: jobScope(req.user), exemption: { requested: req.body.skipProof === true, reason: req.body.skipProofReason } });
+    } catch (e) {
+      if (e instanceof ProofGateError) return res.status(e.status).json({ status: 'error', code: e.code, message: e.message, ...(e.extra || {}) });
+      throw e;
+    }
+    if (gate.exempted && !gate.existing) {
+      job.proofExemption = { active: true, reason: gate.reason, by: req.user._id, byName: req.user.fullName, at: new Date() };
+      await require('../utils/audit').audit(req, { action: 'Proof Approval Skipped', entityType: 'job', entityId: job._id, entityName: job.title, actionType: 'update', severity: 'high', after: { reason: gate.reason }, protected: true });
+    }
     job.status = status;
     
     // Add to flow history if status change affects flow stage
@@ -916,7 +1183,7 @@ router.post('/:id/update-flow-stage', protect, [
   try {
     const { stage, remarks } = req.body;
 
-    const findQuery = { _id: req.params.id, ...jobScope(req.user) };
+    const findQuery = { $and: [{ _id: req.params.id }, jobWorkScope(req.user)] };
     const job = await Job.findOne(findQuery);
 
     if (!job) {
@@ -926,6 +1193,18 @@ router.post('/:id/update-flow-stage', protect, [
       });
     }
 
+    {
+      const toStatus = { design_approved: 'design_approved', production_ready: 'production_ready', ready_for_print: 'ready_for_print', quality_check: 'quality_check', job_complete: 'completed', product_received: 'delivered' }[stage];
+      if (toStatus) {
+        try {
+          const gate = await assertProofGate({ job, to: toStatus, user: req.user, scope: jobScope(req.user), exemption: { requested: req.body.skipProof === true, reason: req.body.skipProofReason } });
+          if (gate.exempted && !gate.existing) job.proofExemption = { active: true, reason: gate.reason, by: req.user._id, byName: req.user.fullName, at: new Date() };
+        } catch (e) {
+          if (e instanceof ProofGateError) return res.status(e.status).json({ status: 'error', code: e.code, message: e.message, ...(e.extra || {}) });
+          throw e;
+        }
+      }
+    }
     await job.updateFlowStage(
       stage,
       req.user.fullName,

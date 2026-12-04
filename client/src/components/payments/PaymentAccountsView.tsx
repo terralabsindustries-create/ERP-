@@ -165,7 +165,7 @@ export function PaymentAccountsView({ canEdit, canDelete }: { canEdit: boolean; 
   );
 }
 
-const emptyForm = (): PaymentAccountInput & { openingBalanceText: string } => ({
+const emptyForm = (): PaymentAccountInput & { openingBalanceText: string; overdraftLimitText: string } => ({
   kind: "bank",
   nickname: "",
   bankName: "",
@@ -175,6 +175,8 @@ const emptyForm = (): PaymentAccountInput & { openingBalanceText: string } => ({
   provider: "",
   walletId: "",
   openingBalanceText: "",
+  overdraftLimitText: "",
+  allowOverdraft: false,
   openingDate: istToday(),
   notes: ""
 });
@@ -201,6 +203,8 @@ function PaymentAccountDialog({ account, open, onOpenChange, onSaved }: { accoun
             provider: account.provider || "",
             walletId: account.walletId || "",
             openingBalanceText: String(account.openingBalance || ""),
+            allowOverdraft: account.allowOverdraft === true,
+            overdraftLimitText: account.overdraftLimit === null || account.overdraftLimit === undefined ? "" : String(account.overdraftLimit),
             openingDate: (account.openingDate || "").slice(0, 10) ? new Date(new Date(account.openingDate).getTime() + 330 * 60000).toISOString().slice(0, 10) : istToday(),
             notes: account.notes || ""
           }
@@ -215,11 +219,15 @@ function PaymentAccountDialog({ account, open, onOpenChange, onSaved }: { accoun
     if (!form.nickname.trim()) return setError("Give the account a name, e.g. HDFC Current or Paytm.");
     const opening = form.openingBalanceText.trim() === "" ? 0 : Number(form.openingBalanceText);
     if (!Number.isFinite(opening)) return setError("The opening balance must be a number.");
+    const limit = form.overdraftLimitText.trim() === "" ? null : Number(form.overdraftLimitText);
+    if (form.kind === "bank" && form.allowOverdraft && limit !== null && !(limit >= 0)) return setError("The overdraft limit must be 0 or more.");
+    if (opening < 0 && !(form.kind === "bank" && form.allowOverdraft)) return setError(form.kind === "bank" ? "A bank account can open with a negative balance only when overdraft is on." : "A cash or wallet account cannot open with a negative balance.");
     const input: PaymentAccountInput = {
       kind: form.kind,
       nickname: form.nickname.trim(),
       openingBalance: opening,
       openingDate: form.openingDate,
+      ...(form.kind === "bank" ? { allowOverdraft: form.allowOverdraft === true, overdraftLimit: form.allowOverdraft ? limit : null } : {}),
       notes: form.notes?.trim() || undefined,
       ...(form.kind === "bank"
         ? { bankName: form.bankName?.trim(), accountHolderName: form.accountHolderName?.trim(), ifscCode: form.ifscCode?.trim().toUpperCase(), ...(form.accountNumber?.trim() ? { accountNumber: form.accountNumber.replace(/\s+/g, "") } : {}) }
@@ -308,6 +316,21 @@ function PaymentAccountDialog({ account, open, onOpenChange, onSaved }: { accoun
                 <Label htmlFor="pa-wallet">UPI ID / merchant ID / number</Label>
                 <Input id="pa-wallet" value={form.walletId} onChange={(e) => set({ walletId: e.target.value })} placeholder="shop@paytm" />
               </div>
+            </div>
+          )}
+
+          {form.kind === "bank" && (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="flex items-start gap-2 text-sm">
+                <input type="checkbox" className="mt-1 h-4 w-4" checked={form.allowOverdraft === true} onChange={(e) => set({ allowOverdraft: e.target.checked })} />
+                <span>Allow overdraft on this account<span className="block text-xs text-muted-foreground">Cash and wallet accounts can never go below zero.</span></span>
+              </label>
+              {form.allowOverdraft && (
+                <div className="space-y-1.5">
+                  <Label htmlFor="pa-od-limit">Overdraft limit (₹)</Label>
+                  <Input id="pa-od-limit" type="number" inputMode="decimal" min={0} step="0.01" value={form.overdraftLimitText} onChange={(e) => set({ overdraftLimitText: e.target.value })} placeholder="Blank = no limit" />
+                </div>
+              )}
             </div>
           )}
 

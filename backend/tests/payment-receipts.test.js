@@ -47,7 +47,7 @@ test('a partial payment shows what was received and what is still due', async ()
   const inv = await invoiceFor(1000);
   const p = await pay({ invoiceId: String(inv._id), amount: 400 });
   const d = await documentFor(p._id);
-  expect(d).toMatchObject({ type: 'PAYMENT RECEIPT', number: p.paymentId, badge: null });
+  expect(d).toMatchObject({ type: 'PAYMENT RECEIPT', number: p.receiptNumber, badge: null });
   expect(d.customer.name).toBe('Receipt Customer');
   expect(d.meta.map((m) => m.label)).toEqual(expect.arrayContaining(['Receipt Date', 'Payment Method', 'Reference']));
   expect(rows(d)).toMatchObject({ 'Amount Received': 'INR 400.00', 'Applied to Invoices': 'INR 400.00', 'Balance Still Due on These Invoices': 'INR 600.00' });

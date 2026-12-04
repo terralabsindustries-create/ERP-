@@ -51,12 +51,59 @@ const lineRules = [
   body('otherCharges.*.gstRate').optional({ values: 'falsy' }).isFloat({ min: 0, max: 100 })
 ];
 
+const SPEC_KEYS = ['paperType', 'gsm', 'printMethod', 'colour', 'printSize', 'lamination', 'finishing', 'imposition', 'sheetCount', 'artworkRef', 'productionNotes', 'additionalProcesses'];
+/** Structured printing specifications of a line, from the request: only known keys, trimmed. */
+function pickSpecs(raw) {
+  const out = {};
+  for (const k of SPEC_KEYS) {
+    const v = raw && raw[k];
+    if (v === undefined || v === null || v === '') continue;
+    out[k] = ['gsm', 'sheetCount'].includes(k) ? Number(v) || undefined : String(v).trim().slice(0, 300);
+  }
+  return out;
+}
+const sizeOf = (l) => (l.length && l.width ? `${l.length} × ${l.width} ${l.dimUnit || 'ft'}` : '');
+
+/**
+ * What the production board and the job ticket show. A sales order IS the job
+ * ticket, so the specifications travel with it: quantity, size, paper,
+ * lamination and the rest. One line fills the ticket directly; several lines
+ * stay separate in printSpecs.lines and the ticket totals only what can be
+ * added (copies of the same unit), never mixing their specs.
+ */
+function printSpecsOf(orderLines) {
+  const lines = orderLines.map((l) => {
+    const sp = l.specs || {};
+    return {
+      product: l.productName, quantity: l.copies, unit: l.unit,
+      paperType: sp.paperType || [l.materialType, l.productName].filter(Boolean).join(' · '), gsm: sp.gsm,
+      printSize: sp.printSize || sizeOf(l), printMethod: sp.printMethod, colour: sp.colour, lamination: sp.lamination, finishing: sp.finishing,
+      imposition: sp.imposition, sheetCount: sp.sheetCount, artworkRef: sp.artworkRef, productionNotes: sp.productionNotes || [l.basicDetails, l.additionalDetails].filter(Boolean).join(' — '),
+      additionalProcesses: sp.additionalProcesses
+    };
+  });
+  const first = lines[0] || {};
+  const single = lines.length === 1;
+  const sameUnit = lines.every((l) => l.unit === first.unit);
+  return {
+    quantity: single ? first.quantity : (sameUnit ? lines.reduce((s, l) => s + (Number(l.quantity) || 0), 0) : lines.length),
+    paperType: single ? first.paperType : `${lines.length} items`, printSize: single ? first.printSize : undefined, gsm: single ? first.gsm : undefined,
+    printMethod: single ? first.printMethod : undefined, lamination: single ? first.lamination : undefined, finishing: single ? first.finishing : undefined,
+    imposition: single ? first.imposition : undefined, sheets: single ? first.sheetCount : undefined, artworkRef: single ? first.artworkRef : undefined,
+    productionNotes: single ? first.productionNotes : undefined, additionalProcesses: single ? first.additionalProcesses : undefined,
+    colorType: first.colour === 'black_white' || /black|b\/w/i.test(first.colour || '') ? 'black_white' : 'color',
+    lines
+  };
+}
+
 /** The Job fields for an order, from the server's own pricing of the request. */
 function orderFields(req, priced, b) {
-  const orderLines = priced.lines.map(({ raw, product, result }) => ({
+  const orderLines = priced.lines.map(({ raw, product, result, hsnCode }) => ({
+    hsnCode: hsnCode || undefined,
     materialType: product.materialType, productId: product._id, productName: product.productName, productCode: product.productCode,
     copies: result.quantity, unit: result.unit, length: Number(raw.length) || undefined, width: Number(raw.width) || undefined, dimUnit: raw.dimUnit || undefined,
     basicDetails: raw.basicDetails || '', additionalDetails: raw.additionalDetails || '', wastage: Number(raw.wastage) || 0, workType: raw.workType || '',
+    specs: pickSpecs(raw.specs),
     stages: { design: !!raw.stages?.design, printing: !!raw.stages?.printing, finishing: !!raw.stages?.finishing },
     discountType: raw.discountType === 'amount' ? 'amount' : 'percent', discountValue: Number(raw.discountValue) || 0,
     pricing: {
@@ -67,15 +114,16 @@ function orderFields(req, priced, b) {
     // What the price was worked out from. Later changes to the rate master never alter it.
     pricingSnapshot: result.snapshot
   }));
-  const items = priced.lines.map(({ product, result }, i) => {
+  const items = priced.lines.map(({ product, result, hsnCode }, i) => {
     const denom = result.area ? result.area.total : result.quantity;
     const l = orderLines[i];
     return {
       itemName: product.productName,
       description: [l.basicDetails, l.additionalDetails].filter(Boolean).join(' — '),
       quantity: result.quantity, unit: result.unit, itemType: result.area ? 'Square Feet' : 'Numbers',
-      unitPrice: denom > 0 ? Math.round((result.taxable / denom) * 10000) / 10000 : 0,
-      hsnCode: product.hsnCode, gstRate: result.gstRate,
+      // Full precision (8 dp): rounding the rate to 4 dp loses paise on large quantities (₹4.1103 × 1,000 ≠ ₹4,110.33).
+      unitPrice: denom > 0 ? Math.round((result.taxable / denom) * 1e8) / 1e8 : 0,
+      hsnCode: hsnCode || undefined, gstRate: result.gstRate,
       length: l.length, width: l.width, totalSquareFeet: result.area ? result.area.total : 0,
       itemTotal: round2(result.taxable + result.gst + result.cess)
     };
@@ -97,8 +145,11 @@ function orderFields(req, priced, b) {
       gstin: customer.gstNumber || '', address: b.address || customer.address || ''
     },
     orderLines,
+    printSpecs: printSpecsOf(orderLines),
     otherCharges: priced.totals.charges,
-    orderTotals: priced.totals,
+    orderTotals: { ...priced.totals, isInterState: priced.isInterState },
+    isInterState: priced.isInterState,
+    placeOfSupply: priced.customerState || undefined,
     items,
     estimatedCost: priced.totals.total,
     priority: ['low', 'medium', 'high', 'urgent'].includes(b.priority) ? b.priority : 'medium',
@@ -376,6 +427,19 @@ router.post('/:id/stages/:stage', [body('action').isIn(['start', 'complete', 'sk
       assignee = mongoose.isValidObjectId(req.body.assigneeId) ? await User.findOne({ _id: req.body.assigneeId, ...(req.user.dataScope ? { dataScope: req.user.dataScope } : { _id: req.user._id }) }).select('fullName').lean() : null;
       if (!assignee) return res.status(400).json({ status: 'error', message: 'That person is not in this business' });
     }
+    // Finishing the design stage moves the job to Proof Approved: the proof gate applies here too.
+    if (to === 'done' && stage === 'design') {
+      try {
+        const gate = await require('../services/proofGate').assertProofGate({ job: order, to: 'design_approved', user: req.user, scope: jobScope(req.user), exemption: { requested: req.body.skipProof === true, reason: req.body.skipProofReason } });
+        if (gate.exempted && !gate.existing) {
+          await Job.updateOne({ _id: order._id }, { $set: { proofExemption: { active: true, reason: gate.reason, by: req.user._id, byName: req.user.fullName, at: now } } });
+          audit(req, { action: 'Proof Approval Skipped', entityType: 'job', entityId: order._id, entityName: order.orderNumber, actionType: 'update', severity: 'high', after: { reason: gate.reason }, protected: true });
+        }
+      } catch (e) {
+        if (e && e.code && e.status && String(e.code).startsWith('PROOF_')) return res.status(e.status).json({ status: 'error', code: e.code, message: e.message, ...(e.extra || {}) });
+        throw e;
+      }
+    }
     const set = { [`production.${stage}.status`]: to, [`production.${stage}.at`]: now, [`production.${stage}.by`]: req.user._id };
     if (action === 'skip') set[`production.${stage}.reason`] = req.body.reason || 'Not required';
     if (assignee) { set[`production.${stage}.assigneeId`] = assignee._id; set[`production.${stage}.assigneeName`] = assignee.fullName; set['assignedTo.handlerId'] = assignee._id; set['assignedTo.handlerName'] = assignee.fullName; set['assignedTo.assignedAt'] = now; }
@@ -415,21 +479,40 @@ router.post('/:id/invoice', async (req, res) => {
       return res.status(409).json({ status: 'error', code: 'INVOICE_IN_PROGRESS', message: 'An invoice is already being created for this order.' });
     }
     claimed = order._id;
+    if (order.billingHold?.active) {
+      const { holdBody } = require('../utils/jobBillingHold');
+      await Job.updateOne({ _id: claimed, salesInvoiceId: null }, { $unset: { salesInvoiceClaimAt: 1 } }).catch(() => {});
+      claimed = null;
+      return res.status(409).json(holdBody(order));
+    }
+    // Orders saved before the GST type was stored: work it out now from the customer.
+    if (order.isInterState === undefined && order.orderTotals?.isInterState === undefined) {
+      const { determinePlace } = require('../utils/gstPlace');
+      const { businessSettings } = require('../utils/businessSettings');
+      const cust = await require('../models/Customer').findById(order.customerId).select('gstNumber state').lean();
+      const settings = await businessSettings(req.user);
+      const place = determinePlace({ supplierState: settings.gstNumber || settings.companyAddress?.state, customer: cust || {}, explicitPlace: order.customerSnapshot?.state });
+      order.isInterState = place.isInterState; order.placeOfSupply = place.placeOfSupply || undefined;
+    }
     const charges = (order.otherCharges || []).map((c) => ({ itemName: c.name || 'Other charge', quantity: 1, unit: 'pieces', unitPrice: c.amount, gstRate: c.taxable === false ? 0 : c.gstRate }));
-    const { lines, totals, design } = priceInvoiceDocument({ items: [...order.items, ...charges], designCharge: 0, discount: 0, isInterState: !!order.orderTotals?.isInterState });
+    const { lines, totals, design } = priceInvoiceDocument({ items: [...order.items, ...charges], designCharge: 0, discount: 0, isInterState: order.isInterState ?? order.orderTotals?.isInterState ?? false });
     const customer = await require('../models/Customer').findById(order.customerId).lean();
     const invoiceDate = new Date();
-    const dueDate = new Date(invoiceDate); dueDate.setDate(dueDate.getDate() + 30);
+    const { dueDateFor } = require('../utils/paymentTerms');
+    const terms = dueDateFor({ invoiceDate, customer, settings: await require('../utils/businessSettings').businessSettings(req.user) });
+    const dueDate = terms.dueDate;
     let invoice;
     try {
       invoice = await Invoice.createNumbered({
         customerId: order.customerId, jobId: order._id, customerName: order.customerName,
         customerGstNumber: customer?.gstNumber || '', customerAddress: customer?.address || '',
-        invoiceDate, dueDate, items: lines, subtotal: totals.subtotal, ...design, discountAmount: totals.discount,
+        invoiceDate, dueDate, paymentTerms: terms.paymentTerms, items: lines, subtotal: totals.subtotal, ...design, discountAmount: totals.discount,
         taxableAmount: totals.taxableAmount, totalGstAmount: totals.gst, totalAmount: totals.total,
-        status: 'draft', isInterState: !!order.orderTotals?.isInterState, noGst: false,
+        roundOffAmount: require('../utils/roundOff').roundOffFor(await require('../utils/businessSettings').businessSettings(req.user), totals.total),
+        status: 'draft', isInterState: order.isInterState ?? order.orderTotals?.isInterState ?? false, ...(order.placeOfSupply && { placeOfSupply: order.placeOfSupply }), noGst: false,
         notes: order.projectName ? `Order ${order.orderNumber} — ${order.projectName}` : `Order ${order.orderNumber}`,
-        userId: req.user._id, ...(req.user.dataScope && { dataScope: req.user.dataScope })
+        userId: req.user._id, ...(req.user.dataScope && { dataScope: req.user.dataScope }),
+        approval: require('../utils/invoiceApproval').initialApproval(req.user)
       });
     } catch (error) {
       if (Invoice.isNumberTaken && Invoice.isNumberTaken(error)) return res.status(409).json({ status: 'error', message: 'Several invoices were being numbered at the same moment. Please try again.' });

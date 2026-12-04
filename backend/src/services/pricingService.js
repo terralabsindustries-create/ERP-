@@ -156,9 +156,32 @@ async function resolveLinePrices(items, { user, customerId, canOverride = false,
   if (ids.length && customerId && mongoose.isValidObjectId(customerId)) {
     for (const r of await CustomerItemRate.find({ itemId: { $in: ids }, customerId, ...scopeOf(user) }).lean()) rates.set(String(r.itemId), r);
   }
+  // Lines naming a migrated legacy item are priced by the product master (one engine).
+  const migrated = new Map();
+  if (ids.length) for (const p of await mongoose.model('ProductRate').find({ legacyPriceItemId: { $in: ids }, ...scopeOf(user) }).select('_id legacyPriceItemId').lean()) migrated.set(String(p.legacyPriceItemId), String(p._id));
+  const unified = require('./unifiedPricing');
+  const dimOf = (it) => ({ length: it.length, width: it.width, dimUnit: it.dimensionUnit === 'in' ? 'in' : 'ft' });
   for (const raw of items || []) {
     const item = { ...raw };
     delete item[K.snap]; // never trust a snapshot sent by the client
+    const productId = item.productRateId || (item.priceItemId && migrated.get(String(item.priceItemId)));
+    if (productId) {
+      const qty = Number(item[K.qty]);
+      const kept = (existing || []).find((e) => e[K.snap] && String(e[K.snap].itemId) === String(productId) && Number(e[K.snap].quantity) === qty
+        && (!item.priceOverride || (e[K.snap].source === 'manual_override' && Number(e[K.snap].rate) === Number(item.priceOverride.rate))));
+      if (kept && !item.repriceNow) { out.push({ ...item, [K.price]: kept[K.price], [K.gst]: kept[K.gst], [K.snap]: kept[K.snap] }); continue; }
+      let override = null;
+      if (item.priceOverride && item.priceOverride.rate !== undefined && item.priceOverride.rate !== '') {
+        if (!canOverride) throw new PricingError('You are not allowed to override prices', 'OVERRIDE_NOT_ALLOWED', 403);
+        if (String(item.priceOverride.reason || '').trim().length < 3) throw new PricingError('Give a reason for the price override', 'OVERRIDE_REASON_REQUIRED', 400);
+        override = item.priceOverride;
+      }
+      let q;
+      try { q = await unified.quoteProduct({ user, productId, customerId, quantity: qty, ...dimOf(item), override }); }
+      catch (e) { if (e instanceof unified.UnifiedPricingError) throw new PricingError(e.message, e.code, e.status, e.details); throw e; }
+      out.push({ ...item, [K.name]: String(item[K.name] || '').trim() || q.productName, [K.hsn]: item[K.hsn] || q.hsnCode || '', [K.unit]: item[K.unit] || q.unit || 'pieces', [K.price]: q.unitPriceExclTax, [K.gst]: q.gstRate, [K.snap]: q.snapshot });
+      continue;
+    }
     if (!item.priceItemId) { out.push(item); continue; }
     if (!mongoose.isValidObjectId(item.priceItemId) || !masters.has(String(item.priceItemId))) {
       throw new PricingError('A priced item on this document was not found', 'PRICE_ITEM_NOT_FOUND', 404);

@@ -35,6 +35,7 @@ import { DashboardShortcuts } from "@/components/dashboard/DashboardShortcuts";
 import { StaffDashboard } from "@/components/dashboard/StaffDashboard";
 import { KpiTile } from "@/components/common/StatTile";
 import { Panel, PanelLink } from "@/components/common/Panel";
+import { BillApprovalStats, APPROVAL_STATS_ROLES } from "@/components/dashboard/BillApprovalStats";
 import { EmptyState } from "@/components/common/EmptyState";
 import { PipelineStrip } from "@/components/production/PipelineStrip";
 import { TeamWorkloadPanel } from "@/components/dashboard/TeamWorkloadPanel";
@@ -69,6 +70,8 @@ interface DashboardStats {
   bankBalance: number | null;
   lowStockItems: number | null;
   pendingDeliveries: number | null;
+  overdueDeliveries?: number | null;
+  overdueDeliveryValue?: number | null;
   readyForDispatch?: number | null;
 }
 
@@ -287,7 +290,23 @@ export default function Dashboard() {
         loading={loadingStats}
         hint={has(s?.unpaidInvoices) ? `${plural(s.unpaidInvoices, "unpaid invoice")}${s.overdueInvoices ? ` · ${s.overdueInvoices} overdue` : ""}` : undefined}
         tone={has(s?.overdueInvoices) && s.overdueInvoices > 0 ? "warning" : "default"}
-        href={hasPermission("Payment Reminders") ? "/payment-reminders" : "/invoices?view=overdue"}
+        // Every unpaid bill (not only overdue ones), with delivery shown apart from payment.
+        href="/invoices?view=unpaid"
+      />
+    );
+  }
+  // Same rule and count as the Delivery page's Overdue view; hidden (never a false 0) until the figure is known.
+  if (hasPermission("Delivery") && (loadingStats || has(s?.overdueDeliveries))) {
+    tiles.push(
+      <KpiTile
+        key="overdue-deliveries"
+        label="Overdue deliveries"
+        icon={Truck}
+        value={String(s?.overdueDeliveries ?? 0)}
+        loading={loadingStats}
+        hint={has(s?.overdueDeliveries) ? (s.overdueDeliveries > 0 ? `${formatINR(s.overdueDeliveryValue ?? 0)} to collect on delivery` : "Nothing overdue") : undefined}
+        tone={has(s?.overdueDeliveries) && s.overdueDeliveries > 0 ? "danger" : "default"}
+        href="/delivery?view=overdue"
       />
     );
   }
@@ -347,6 +366,9 @@ export default function Dashboard() {
           <PaymentCollectionPanel variant="dashboard" onPeriodChange={setCollectionPeriod} />
         </section>
       )}
+
+      {/* Bills generated / approved / pending: accounts, managers and the admin only (the API enforces it too) */}
+      {APPROVAL_STATS_ROLES.includes(user?.role || "") && <BillApprovalStats />}
 
       {canSeeJobs && <PipelineStrip counts={stageCounts} loading={jobsLoading} />}
 

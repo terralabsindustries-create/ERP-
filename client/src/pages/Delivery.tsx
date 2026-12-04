@@ -1,3 +1,4 @@
+import { useSearchParams } from "react-router-dom";
 import { useCallback, useEffect, useState } from "react";
 import { startOfWeek } from "date-fns";
 import { Ban, CheckCircle2, Eye, Pencil, Plus, Printer, RotateCcw, Trash2, Truck, XCircle } from "lucide-react";
@@ -45,7 +46,8 @@ export default function DeliveryPage() {
   // A failed load shows as an error with Retry, never as an empty list.
   const [loadError, setLoadError] = useState<unknown>(null);
   const [loading, setLoading] = useState(true);
-  const [view, setView] = useState<DeliveryView>("today");
+  const [params] = useSearchParams();
+  const [view, setView] = useState<DeliveryView>(params.get("view") === "overdue" ? "overdue" : "today");
   const [search, setSearch] = useState("");
   const q = useDebounced(search.trim());
   const [priority, setPriority] = useState("all");
@@ -285,6 +287,7 @@ export default function DeliveryPage() {
           onChange={setView}
           tabs={[
             { value: "today", label: "Today", count: s?.today, tone: s?.overdue ? "danger" : "default" },
+            { value: "overdue", label: "Overdue", count: s?.overdue, tone: s?.overdue ? "danger" : "default" },
             { value: "upcoming", label: "Upcoming", count: s?.upcoming },
             { value: "in_transit", label: "In transit", count: s?.in_transit },
             { value: "delivered", label: "Delivered", count: s?.delivered },

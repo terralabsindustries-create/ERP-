@@ -104,7 +104,7 @@ export default function ProductRates() {
         ...form,
         rules: form.rules.map((r) => ({
           customerId: r.customerId || undefined, partyType: r.partyType || undefined, salesType: r.salesType || undefined,
-          minimumQuantity: r.minimumQuantity === "" ? undefined : r.minimumQuantity, minimumAmount: r.minimumAmount === "" ? undefined : r.minimumAmount,
+          minimumQuantity: r.minimumQuantity === "" ? undefined : r.minimumQuantity, minimumAmount: r.minimumAmount === "" ? undefined : r.minimumAmount, belowFirstSlab: r.belowFirstSlab === "refuse" ? "refuse" : undefined,
           slabs: r.slabs.map((s) => ({ from: s.from, to: s.to === "" ? null : s.to, exclusiveRate: s.rateBasis === "inclusive" ? undefined : s.exclusiveRate, inclusiveRate: s.rateBasis === "inclusive" ? s.inclusiveRate : undefined, rateBasis: s.rateBasis, isMinimum: !!s.isMinimum, unit: form.unit })),
         })),
       };
@@ -139,7 +139,7 @@ export default function ProductRates() {
       <PageHeader
         eyebrow="Sales & estimating"
         title="Product rates"
-        description="Rates for each material product by sales type, party type or a specific customer, with quantity or area slabs. The most specific rule wins: customer, then party type, then sales type, then the default."
+        description="Used by Sales Orders. Rates for each material product by sales type, party type or a specific customer, with quantity or area slabs, minimum quantity/amount and GST. The most specific rule wins: customer, then party type, then sales type, then the default. Quotations and invoices price from Pricing Master; an order built from a quotation keeps the quoted rate."
         actions={canEdit && <Button onClick={() => { setForm(blankProduct()); setSelected(null); setErrors([]); }}><Plus />New product</Button>}
       />
       <div className="grid gap-4 lg:grid-cols-[320px_1fr]">
@@ -205,6 +205,15 @@ export default function ProductRates() {
                 <label className="flex items-end gap-2 pb-2 text-sm"><input type="checkbox" className="h-4 w-4" checked={!!form.taxExempt} onChange={(e) => update({ taxExempt: e.target.checked })} disabled={!canEdit} />Tax-exempt</label>
               </div>
 
+              <div className="grid grid-cols-2 gap-3 md:grid-cols-6" role="group" aria-label="Classification and item details">
+                <div className="space-y-1"><Label htmlFor="pr-hsn">HSN/SAC</Label><Input id="pr-hsn" inputMode="numeric" value={form.hsnCode || ""} placeholder="4–8 digits" aria-invalid={!!form.hsnCode && !/^\d{4,8}$/.test(form.hsnCode)} onChange={(e) => update({ hsnCode: e.target.value.replace(/\D/g, "").slice(0, 8) })} disabled={!canEdit} />{!!form.hsnCode && !/^\d{4,8}$/.test(form.hsnCode) && <p className="text-xs text-destructive" role="alert">HSN/SAC must be 4 to 8 digits</p>}</div>
+                <div className="space-y-1"><Label htmlFor="pr-itemtype">Item type</Label><select id="pr-itemtype" className="flex h-10 w-full rounded-md border border-input bg-background px-3 text-sm" value={form.itemType || ""} onChange={(e) => update({ itemType: e.target.value as ProductRateFull["itemType"] })} disabled={!canEdit}><option value="">—</option><option value="digital">Digital</option><option value="flex">Flex</option><option value="offset">Offset</option><option value="general">General</option></select></div>
+                <div className="space-y-1"><Label htmlFor="pr-media">Media</Label><Input id="pr-media" value={form.mediaName || ""} onChange={(e) => update({ mediaName: e.target.value })} disabled={!canEdit} /></div>
+                <div className="space-y-1"><Label htmlFor="pr-paper">Paper</Label><Input id="pr-paper" value={form.paperType || ""} onChange={(e) => update({ paperType: e.target.value })} disabled={!canEdit} /></div>
+                <div className="space-y-1"><Label htmlFor="pr-gsm">GSM</Label><Input id="pr-gsm" type="number" min="0" value={form.gsm ?? ""} onChange={(e) => update({ gsm: e.target.value })} disabled={!canEdit} /></div>
+                <div className="space-y-1"><Label htmlFor="pr-size">Print size</Label><Input id="pr-size" value={form.printSize || ""} onChange={(e) => update({ printSize: e.target.value })} disabled={!canEdit} /></div>
+              </div>
+
               {form.rules.map((rule, ri) => (
                 <fieldset key={ri} className="space-y-3 rounded-lg border p-3">
                   <legend className="px-1 text-sm font-medium">Rate rule {ri + 1}{!rule.customerId && !rule.partyType && !rule.salesType ? " — default" : ""}</legend>
@@ -235,6 +244,7 @@ export default function ProductRates() {
                     <div className="flex items-end justify-end">{canEdit && form.rules.length > 1 && <Button type="button" variant="ghost" size="sm" onClick={() => setForm((f) => f && { ...f, rules: f.rules.filter((_, k) => k !== ri) })}><Trash2 />Remove rule</Button>}</div>
                     <div className="space-y-1"><Label htmlFor={`pr-mq-${ri}`}>Minimum billable quantity / area</Label><Input id={`pr-mq-${ri}`} type="number" min="0" step="any" value={rule.minimumQuantity ?? ""} onChange={(e) => updateRule(ri, { minimumQuantity: e.target.value })} disabled={!canEdit} /></div>
                     <div className="space-y-1"><Label htmlFor={`pr-ma-${ri}`}>Minimum amount (excl. GST)</Label><Input id={`pr-ma-${ri}`} type="number" min="0" step="any" value={rule.minimumAmount ?? ""} onChange={(e) => updateRule(ri, { minimumAmount: e.target.value })} disabled={!canEdit} /></div>
+                    <label className="flex items-end gap-2 pb-2 text-sm"><input type="checkbox" className="h-4 w-4" aria-label={`Rule ${ri + 1} sold from the first slab only`} checked={rule.belowFirstSlab === "refuse"} onChange={(e) => updateRule(ri, { belowFirstSlab: e.target.checked ? "refuse" : "first_rate" })} disabled={!canEdit} />Not sold below the first slab</label>
                   </div>
                   <div className="overflow-x-auto">
                     <table className="w-full min-w-[560px] text-sm">

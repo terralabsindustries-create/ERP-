@@ -73,6 +73,18 @@ const STARTER_TEMPLATES = [
       'Hi {{1}}, thank you for your enquiry. Quotation {{2}} dated {{3}} for Rs. {{4}} is ready for your review and is valid until {{5}}. Reply to this message to confirm the order or to request any changes.\n\nRegards,\n{{6}} Team',
     samples: ['Rajesh Kumar', 'QTN-2026-0087', '01 Aug 2026', '45,000', '15 Aug 2026', SAMPLE_BUSINESS],
     mapping: { 1: 'customerName', 2: 'quotationNumber', 3: 'quotationDate', 4: 'totalAmount', 5: 'validUntil', 6: 'businessName' }
+  },
+  {
+    // "Tell the customer it's ready" (POST /api/jobs/:id/notify-ready). Free
+    // text is delivered only within 24 hours of the customer's last message;
+    // this template, once Meta approves it, reaches them at any time.
+    name: 'job_ready',
+    category: 'UTILITY',
+    purpose: 'Job ready for collection',
+    body:
+      'Hi {{1}}, your order {{2}} (job {{3}}) is complete and ready. Reply to this message if you have any questions about collection or delivery.\n\nThank you,\n{{4}} Team',
+    samples: ['Rajesh Kumar', 'Shop front flex banner', 'JOB-2627-0142', SAMPLE_BUSINESS],
+    mapping: { 1: 'customerName', 2: 'jobTitle', 3: 'jobNumber', 4: 'businessName' }
   }
 ];
 

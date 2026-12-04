@@ -1,4 +1,6 @@
+import { fitsMethod, paymentAccountsApi, type PaymentAccount } from "@/lib/api/paymentAccounts";
 import { useCallback, useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { Ban, Check, ClipboardList, FilePlus2, Loader2, Pencil, Plus, RefreshCw, Trash2, Wallet, Workflow } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -45,6 +47,14 @@ export default function SalesOrders() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<unknown>(null);
   const [editor, setEditor] = useState<{ open: boolean; order?: SalesOrderRecord }>({ open: false });
+  // Arriving from a quotation's "Convert to sales order": open a new order with that quotation fetched.
+  const [params, setParams] = useSearchParams();
+  const [fromQuotation, setFromQuotation] = useState<string | undefined>();
+  useEffect(() => {
+    const q = params.get("fromQuotation");
+    if (q && can("Create & Edit")) { setFromQuotation(q); setEditor({ open: true }); params.delete("fromQuotation"); setParams(params, { replace: true }); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [params]);
   const [cancelling, setCancelling] = useState<Row | null>(null);
   const [cancelReason, setCancelReason] = useState("");
   const [deleting, setDeleting] = useState<Row | null>(null);
@@ -52,6 +62,12 @@ export default function SalesOrders() {
   const [advAmount, setAdvAmount] = useState("");
   const [advMethod, setAdvMethod] = useState("cash");
   const [advRef, setAdvRef] = useState("");
+  // Where the advance was received: required once the business has payment accounts.
+  const [accounts, setAccounts] = useState<PaymentAccount[]>([]);
+  const [advAccount, setAdvAccount] = useState("");
+  useEffect(() => { if (advance) paymentAccountsApi.list(true).then(setAccounts).catch(() => setAccounts([])); }, [advance]);
+  const fitting = accounts.filter((a) => fitsMethod(a.kind, advMethod));
+  useEffect(() => { setAdvAccount((cur) => (fitting.some((a) => a._id === cur) ? cur : fitting[0]?._id || "")); }, [advMethod, accounts]); // eslint-disable-line react-hooks/exhaustive-deps
   const [advKey, setAdvKey] = useState(newIdempotencyKey());
   const [busy, setBusy] = useState(false);
   const [stages, setStages] = useState<SalesOrderRecord | null>(null);
@@ -96,7 +112,7 @@ export default function SalesOrders() {
     setBusy(true);
     try {
       // One key per dialog: a double click or retry records the advance once.
-      await apiClient.createPayment({ customerId: advance.customerId, salesOrderId: advance.row._id, amount: Number(advAmount), paymentMethod: advMethod, referenceNumber: advRef || undefined, idempotencyKey: advKey });
+      await apiClient.createPayment({ customerId: advance.customerId, salesOrderId: advance.row._id, amount: Number(advAmount), paymentMethod: advMethod, paymentAccountId: advAccount || undefined, referenceNumber: advRef || undefined, idempotencyKey: advKey });
       toast({ title: "Advance recorded", description: `${formatINR(Number(advAmount))} for ${advance.row.orderNumber}` });
       setAdvance(null); load();
     } catch (e) { fail("Advance not recorded")(e); } finally { setBusy(false); }
@@ -107,12 +123,12 @@ export default function SalesOrders() {
     { id: "no", header: "Order no.", cell: (r) => <Stack top={<span className="font-mono text-[13px] font-semibold text-primary">{r.orderNumber}</span>} bottom={r.projectName} /> },
     { id: "cust", header: "Customer", cell: (r) => <Stack top={<span className="font-medium">{r.customer}</span>} bottom={r.mobile} /> },
     { id: "total", header: "Total", align: "right", cell: (r) => <span className="font-semibold">{formatINR(r.total)}</span> },
-    { id: "disc", header: "Discount", align: "right", cell: (r) => formatINR(r.discount), hideBelow: "xl" },
+    { id: "disc", header: "Discount", align: "right", cell: (r) => formatINR(r.discount), hideBelow: "2xl" },
     { id: "paid", header: "Paid", align: "right", cell: (r) => formatINR(r.paid), hideBelow: "lg" },
     { id: "bal", header: "Balance", align: "right", cell: (r) => <span className={r.balance > 0 ? "font-medium" : "text-muted-foreground"}>{formatINR(r.balance)}</span>, hideBelow: "lg" },
-    { id: "prod", header: "Production", cell: (r) => <span className="capitalize text-muted-foreground">{r.productionStatus?.replace(/_/g, " ")}</span>, hideBelow: "xl" },
-    { id: "proc", header: "Process", cell: (r) => <span className="text-muted-foreground">{r.processStatus}</span>, hideBelow: "xl" },
-    { id: "staff", header: "Assigned", cell: (r) => r.assignedTo || <span className="text-muted-foreground">—</span>, hideBelow: "xl" },
+    { id: "prod", header: "Production", cell: (r) => <span className="capitalize text-muted-foreground">{r.productionStatus?.replace(/_/g, " ")}</span>, hideBelow: "2xl" },
+    { id: "proc", header: "Process", cell: (r) => <span className="text-muted-foreground">{r.processStatus}</span>, hideBelow: "2xl" },
+    { id: "staff", header: "Assigned", cell: (r) => r.assignedTo || <span className="text-muted-foreground">—</span>, hideBelow: "2xl" },
     { id: "appr", header: "Approval", cell: (r) => <StatusPill tone={TONE[r.approvalStatus] || "neutral"}>{r.approvalStatus}</StatusPill> },
   ];
 
@@ -169,7 +185,7 @@ export default function SalesOrders() {
         />
       </DataCard>
 
-      <SalesOrderEditor open={editor.open} onOpenChange={(o) => setEditor((e) => ({ ...e, open: o }))} order={editor.order} onSaved={load} />
+      <SalesOrderEditor open={editor.open} onOpenChange={(o) => setEditor((e) => ({ ...e, open: o }))} order={editor.order} onSaved={load} initialQuotation={editor.open && !editor.order ? fromQuotation : undefined} />
 
       <Dialog open={!!cancelling} onOpenChange={(o) => !o && !busy && setCancelling(null)}>
         <DialogContent>
@@ -189,9 +205,16 @@ export default function SalesOrders() {
             <div className="space-y-1"><Label>Method</Label>
               <Select value={advMethod} onValueChange={setAdvMethod}><SelectTrigger aria-label="Payment method"><SelectValue /></SelectTrigger>
                 <SelectContent>{[["cash", "Cash"], ["bank_transfer", "Bank"], ["cheque", "Cheque"], ["upi", "UPI"], ["card", "Card"], ["wallet", "Wallet"]].map(([v, l]) => <SelectItem key={v} value={v}>{l}</SelectItem>)}</SelectContent></Select></div>
+            {accounts.length > 0 && (
+              <div className="space-y-1"><Label>Received into *</Label>
+                <Select value={advAccount} onValueChange={setAdvAccount}><SelectTrigger aria-label="Received into account"><SelectValue placeholder="Choose an account" /></SelectTrigger>
+                  <SelectContent>{fitting.map((a) => <SelectItem key={a._id} value={a._id}>{a.nickname}</SelectItem>)}</SelectContent></Select>
+                {fitting.length === 0 && <p className="text-xs text-destructive" role="alert">No {advMethod === "cash" ? "cash" : "bank or wallet"} account is set up for this method.</p>}
+              </div>
+            )}
             <div className="space-y-1"><Label htmlFor="adv-ref">Reference</Label><Input id="adv-ref" value={advRef} onChange={(e) => setAdvRef(e.target.value)} /></div>
           </div>
-          <DialogFooter><Button variant="outline" onClick={() => setAdvance(null)} disabled={busy}>Cancel</Button><Button onClick={saveAdvance} disabled={busy || !(Number(advAmount) > 0)}>{busy && <Loader2 className="animate-spin" />}Record</Button></DialogFooter>
+          <DialogFooter><Button variant="outline" onClick={() => setAdvance(null)} disabled={busy}>Cancel</Button><Button onClick={saveAdvance} disabled={busy || !(Number(advAmount) > 0) || (accounts.length > 0 && !advAccount)}>{busy && <Loader2 className="animate-spin" />}Record</Button></DialogFooter>
         </DialogContent>
       </Dialog>
 

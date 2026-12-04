@@ -19,7 +19,7 @@ import {
 interface Customer { _id: string; name: string; phone?: string; address?: string; gstNumber?: string; customerType?: string }
 
 let keySeq = 1;
-const blankLine = (): OrderLineForm => ({ key: keySeq++, product: null, query: "", copies: "", length: "", width: "", dimUnit: "ft", discountType: "percent", discountValue: "", overrideRate: "", overrideReason: "", wastage: "", workType: "", basicDetails: "", additionalDetails: "", stages: { design: false, printing: true, finishing: false } });
+const blankLine = (): OrderLineForm => ({ key: keySeq++, product: null, query: "", copies: "", length: "", width: "", dimUnit: "ft", discountType: "percent", discountValue: "", overrideRate: "", overrideReason: "", wastage: "", workType: "", basicDetails: "", additionalDetails: "", specs: { paperType: "", gsm: "", printMethod: "", lamination: "", finishing: "", imposition: "" }, stages: { design: false, printing: true, finishing: false } });
 const blankCharge = (): ChargeForm => ({ key: keySeq++, name: "", amount: "", gstRate: "18", taxable: true });
 const today = () => new Date().toISOString().slice(0, 10);
 
@@ -29,7 +29,7 @@ const today = () => new Date().toISOString().slice(0, 10);
  * the answer; the same code prices the order again when it is saved. If the
  * price call fails, what was typed stays and a Retry button asks again.
  */
-export function SalesOrderEditor({ open, onOpenChange, order, onSaved }: { open: boolean; onOpenChange: (o: boolean) => void; order?: SalesOrderRecord | null; onSaved: () => void }) {
+export function SalesOrderEditor({ open, onOpenChange, order, onSaved, initialQuotation }: { open: boolean; onOpenChange: (o: boolean) => void; order?: SalesOrderRecord | null; onSaved: () => void; initialQuotation?: string }) {
   const { hasPermission } = useAuth();
   const { toast } = useToast();
   const canDiscount = hasPermission("Sales Orders: Apply Discount");
@@ -83,6 +83,7 @@ export function SalesOrderEditor({ open, onOpenChange, order, onSaved }: { open:
       discountType: l.discountType || "percent", discountValue: l.discountValue ? String(l.discountValue) : "",
       overrideRate: l.pricingSnapshot?.override ? String(l.pricingSnapshot.override.rate) : "", overrideReason: l.pricingSnapshot?.override?.reason || "",
       wastage: l.wastage ? String(l.wastage) : "", workType: l.workType || "", basicDetails: l.basicDetails || "", additionalDetails: l.additionalDetails || "",
+      specs: { paperType: l.specs?.paperType || "", gsm: l.specs?.gsm ? String(l.specs.gsm) : "", printMethod: l.specs?.printMethod || "", lamination: l.specs?.lamination || "", finishing: l.specs?.finishing || "", imposition: l.specs?.imposition || "" },
       stages: l.stages || { design: false, printing: false, finishing: false },
     })));
     setCharges((order.otherCharges || []).map((c) => ({ key: keySeq++, name: c.name || "", amount: String(c.amount ?? ""), gstRate: String(c.gstRate ?? 0), taxable: c.taxable !== false })));
@@ -113,7 +114,7 @@ export function SalesOrderEditor({ open, onOpenChange, order, onSaved }: { open:
     setPricing(true);
     setPriceError(null);
     try {
-      const r = await apiClient.priceOrder(orderPayload({ customerId: customer._id, salesType, lines, charges }));
+      const r = await apiClient.priceOrder(orderPayload({ customerId: customer._id, salesType, lines, charges, quotationId }));
       if (seq === priceSeq.current) setPriced(r as never);
     } catch (e) {
       if (seq === priceSeq.current) setPriceError(e instanceof Error ? e.message : "Could not price the order");
@@ -137,17 +138,18 @@ export function SalesOrderEditor({ open, onOpenChange, order, onSaved }: { open:
   };
   const setLine = (key: number, patch: Partial<OrderLineForm>) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...patch } : l)));
 
-  const fetchQuotation = async () => {
+  const fetchQuotation = async (numberArg?: string) => {
     try {
-      const found = await apiClient.get<{ quotations: { _id: string; quotationNumber: string }[] }>("/quotations", { search: quotationNo.trim(), limit: 1 });
-      const q = found.quotations?.[0];
+      const wanted = (numberArg ?? quotationNo).trim();
+      const found = await apiClient.get<{ quotations: { _id: string; quotationNumber: string }[] }>("/quotations", { search: wanted, limit: 1 });
+      const q = found.quotations?.find((x) => x.quotationNumber === wanted) || found.quotations?.[0];
       if (!q) { toast({ title: "Quotation not found", variant: "destructive" }); return; }
       const d = await apiClient.salesOrderFromQuotation(q._id);
       if (d.existingOrder) { toast({ title: `Already has order ${d.existingOrder}`, description: "Cancel that order first to create another from this quotation.", variant: "destructive" }); return; }
       setQuotationId(q._id);
       if (d.customer) pickCustomer({ _id: String(d.customerId), name: d.customer.name, phone: d.customer.phone, address: d.customer.address, gstNumber: d.customer.gstNumber });
-      setLines((d.lines as QuotationLine[]).map((l) => ({
-        ...blankLine(), copies: String(l.copies || ""), length: l.length ? String(l.length) : "", width: l.width ? String(l.width) : "", basicDetails: l.basicDetails || "",
+      setLines((d.lines as QuotationLine[]).map((l, qi) => ({
+        ...blankLine(), quotationLine: qi, copies: String(l.copies || ""), length: l.length ? String(l.length) : "", width: l.width ? String(l.width) : "", basicDetails: l.basicDetails || "",
         product: l.productId ? { _id: String(l.productId), productName: l.itemName, materialType: l.materialType || "", unit: l.unit || "pieces", gstRate: 0, isActive: true } : null,
         workType: l.productId ? "" : `Quoted item: ${l.itemName}`,
       })));
@@ -157,6 +159,12 @@ export function SalesOrderEditor({ open, onOpenChange, order, onSaved }: { open:
       toast({ title: "Could not read the quotation", description: e instanceof Error ? e.message : undefined, variant: "destructive" });
     }
   };
+
+  // Opened from a quotation: fetch it once the blank form has been set up.
+  useEffect(() => {
+    if (open && !order && initialQuotation) { setQuotationNo(initialQuotation); void fetchQuotation(initialQuotation); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, initialQuotation]);
 
   const problems = (): string | null => {
     if (!customer) return "Choose a customer.";
@@ -178,7 +186,7 @@ export function SalesOrderEditor({ open, onOpenChange, order, onSaved }: { open:
     setSaving(true);
     setFormError(null);
     try {
-      const body = { ...orderPayload({ customerId: customer!._id, salesType, lines, charges }), orderDate, dueDate: dueDate || undefined, projectName, copyOption, mobile, address, notes, quotationId, clientRequestId: order ? undefined : requestId.current };
+      const body = { ...orderPayload({ customerId: customer!._id, salesType, lines, charges, quotationId }), orderDate, dueDate: dueDate || undefined, projectName, copyOption, mobile, address, notes, quotationId, clientRequestId: order ? undefined : requestId.current };
       await apiClient.saveSalesOrder(order?._id || null, body);
       toast({ title: order ? "Order updated" : "Order created", description: "It is waiting for approval." });
       onSaved();
@@ -235,7 +243,7 @@ export function SalesOrderEditor({ open, onOpenChange, order, onSaved }: { open:
           {!order && (
             <div className="col-span-2 flex items-end gap-2 md:col-span-2">
               <div className="flex-1 space-y-1"><Label htmlFor="so-quote">Fetch from quotation</Label><Input id="so-quote" placeholder="Quotation number" value={quotationNo} onChange={(e) => setQuotationNo(e.target.value)} /></div>
-              <Button type="button" variant="outline" onClick={fetchQuotation} disabled={!quotationNo.trim()}>Fetch</Button>
+              <Button type="button" variant="outline" onClick={() => fetchQuotation()} disabled={!quotationNo.trim()}>Fetch</Button>
             </div>
           )}
         </div>
@@ -277,6 +285,11 @@ export function SalesOrderEditor({ open, onOpenChange, order, onSaved }: { open:
                 <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
                   <div className="space-y-1"><Label htmlFor={`so-b-${l.key}`}>Basic details</Label><Input id={`so-b-${l.key}`} value={l.basicDetails} onChange={(e) => setLine(l.key, { basicDetails: e.target.value })} /></div>
                   <div className="space-y-1"><Label htmlFor={`so-a-${l.key}`}>Additional details</Label><Input id={`so-a-${l.key}`} value={l.additionalDetails} onChange={(e) => setLine(l.key, { additionalDetails: e.target.value })} /></div>
+                </div>
+                <div className="grid grid-cols-2 gap-2 md:grid-cols-6" role="group" aria-label={`Printing specifications for line ${l.key}`}>
+                  {([["paperType", "Paper"], ["gsm", "GSM"], ["printMethod", "Printing"], ["lamination", "Lamination"], ["finishing", "Finishing"], ["imposition", "Imposition"]] as const).map(([k, label]) => (
+                    <div className="space-y-1" key={k}><Label htmlFor={`so-s-${k}-${l.key}`}>{label}</Label><Input id={`so-s-${k}-${l.key}`} value={l.specs[k]} inputMode={k === "gsm" ? "numeric" : undefined} onChange={(e) => setLine(l.key, { specs: { ...l.specs, [k]: e.target.value } })} /></div>
+                  ))}
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap gap-4 text-sm" role="group" aria-label="Production stages">

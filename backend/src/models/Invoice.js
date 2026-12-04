@@ -43,6 +43,12 @@ const invoiceItemSchema = new mongoose.Schema({
     type: String,
     trim: true
   },
+  /**
+   * Length and width are stored in feet (sq ft lines) or metres (sq m). "in"
+   * records that they were entered in inches, so the bill shows them (and the
+   * total area) in inches; the rate stays per sq ft.
+   */
+  dimensionUnit: { type: String, enum: ['ft', 'in', 'm'] },
   // GST on this line (utils/billing.js gstTotals): the rate, the line's value
   // after its share of the invoice discount, and the tax on that value — split
   // into CGST + SGST within the state, or IGST between states. Lines saved
@@ -194,6 +200,8 @@ const invoiceSchema = new mongoose.Schema({
   designChargeCgstAmount: { type: Number, default: 0, min: 0 },
   designChargeSgstAmount: { type: Number, default: 0, min: 0 },
   designChargeIgstAmount: { type: Number, default: 0, min: 0 },
+  /** SAC of the design service (e.g. from the job's design charge); shown on the bill and in GST reports. */
+  designChargeSacCode: { type: String, trim: true, match: [/^\d{6}$/, 'SAC is 6 digits'] },
   discountAmount: {
     type: Number,
     default: 0,
@@ -295,6 +303,10 @@ const invoiceSchema = new mongoose.Schema({
     type: Number,
     min: [0, 'Manual paid amount cannot be negative']
   },
+  // True when the due date was typed instead of calculated from the payment terms.
+  dueDateOverridden: { type: Boolean, default: false },
+  // Optional whole-rupee round-off (Settings.invoiceRoundOff), an explicit adjustment: total = taxable + GST + roundOffAmount.
+  roundOffAmount: { type: Number, default: 0, min: -0.5, max: 0.5 },
   paymentTerms: {
     type: String,
     trim: true,
@@ -327,6 +339,30 @@ const invoiceSchema = new mongoose.Schema({
   placeOfSupply: { type: String, trim: true, match: /^\d{2}$/ },
   /** Reverse charge applies (recipient pays the tax). Shown on the invoice and in GSTR-1. */
   reverseCharge: { type: Boolean, default: false },
+  /*
+    Printing-team review (routes/invoiceApprovals.js). Set by the routes that
+    create invoices: "pending" for review, or "approved" when the creator holds
+    approval rights. Invoices without it (made before the review step, or by
+    other tools) count as approved. An approved bill can be downloaded (with
+    "Invoicing: Download PDF"), sent and paid against; a pending or rejected
+    one only by reviewers. Every decision is kept in `history`.
+  */
+  approval: {
+    status: { type: String, enum: ['pending', 'approved', 'rejected'] },
+    decidedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+    decidedByName: String,
+    decidedAt: Date,
+    note: { type: String, trim: true, maxlength: 500 },
+    legacy: Boolean,
+    history: [{
+      _id: false,
+      action: { type: String, enum: ['submitted', 'approved', 'rejected', 'reopened', 'auto_approved', 'resubmitted'] },
+      byId: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+      byName: String,
+      at: { type: Date, default: Date.now },
+      note: { type: String, trim: true, maxlength: 500 }
+    }]
+  },
   companyDetails: {
     name: String,
     address: String,
@@ -366,6 +402,8 @@ invoiceSchema.index({ dataScope: 1, customerId: 1, invoiceDate: -1 });
 invoiceSchema.index({ dataScope: 1, dueDate: 1 });
 // Job.invoices is a virtual populated by jobId (the job list, job detail).
 invoiceSchema.index({ jobId: 1 });
+// Review queue and approval counts.
+invoiceSchema.index({ dataScope: 1, 'approval.status': 1, createdAt: -1 });
 
 // invoiceNumber only needs to be unique within one tenant, not across all of
 // them — two businesses each having their own "INV-202608-0001" is correct,
@@ -435,7 +473,7 @@ invoiceSchema.pre('save', function(next) {
     this.totalSgstAmount = 0;
     this.totalIgstAmount = 0;
     this.totalGstAmount = 0;
-    this.totalAmount = this.taxableAmount;
+    this.totalAmount = round2(this.taxableAmount + (this.roundOffAmount || 0));
   } else {
     // Roll the tax worked out for each line and the design charge (routes
     // price them through utils/billing.js) up to the header. Recording a
@@ -449,7 +487,7 @@ invoiceSchema.pre('save', function(next) {
     this.totalGstAmount = round2(
       this.totalCgstAmount + this.totalSgstAmount + this.totalIgstAmount
     );
-    this.totalAmount = round2(this.taxableAmount + this.totalGstAmount);
+    this.totalAmount = round2(this.taxableAmount + this.totalGstAmount + (this.roundOffAmount || 0));
   }
 
   // Calculate balance amount. Rounded so a fully settled invoice reads exactly

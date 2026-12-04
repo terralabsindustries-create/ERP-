@@ -97,6 +97,11 @@ const handle = (kind) => async (req, res) => {
       ? userCan(req.user, 'Customers') && (userCan(req.user, 'Invoicing') || userCan(req.user, 'Payments') || userCan(req.user, 'Accounts'))
       : userCan(req.user, 'Vendors') || userCan(req.user, 'Purchase Bills');
     if (!ok) return res.status(403).json({ status: 'error', code: 'PERMISSION_DENIED', message: 'You do not have permission to see this statement.' });
+    // A customer statement lists every bill and payment of the customer, so a
+    // login that sees only its own bills does not get one (requirement: own bills only).
+    if (kind === 'customer' && !require('../utils/dataScopeHelper').canViewAllStaffData(req.user)) {
+      return res.status(403).json({ status: 'error', code: 'OWN_RECORDS_ONLY', message: 'Customer statements show all of the customer\'s bills, so they need "view all data" access.' });
+    }
     const r = range(req);
     if (!r) return res.status(400).json({ status: 'error', message: 'The start date must be before the end date.' });
     const st = kind === 'customer' ? await customerStatement(req.user, req.params.id, r.from, r.to) : await supplierStatement(req.user, req.params.id, r.from, r.to);

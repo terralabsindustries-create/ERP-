@@ -6,6 +6,7 @@ const { createTransporter } = require('../utils/mailer');
 // matching the app. Stored dates are unchanged.
 const docDate = (d) => new Date(d).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' });
 const { AREA_UNITS, round2, round4, sizeLabel, areaLabel, splitGstAll, gstByRate } = require('../utils/billing');
+const { placeOfSupplyLabel } = require('../utils/gstStates');
 
 // Carbon's print colours: the light tokens of client/src/index.css (--print-*).
 // Printed pages stay white with ink text; the brand brown marks headings,
@@ -530,17 +531,20 @@ class PDFService {
    * per piece, its total area, the pieces and the rate per sq ft / sq m. The
    * line's note and HSN code print under its name.
    */
-  static itemRow(line) {
+  static itemRow(line, { taxColumns = false } = {}) {
     const size = sizeLabel(line);
     const areaUnit = AREA_UNITS[line.unit];
     const showArea = !!areaUnit && (line.totalArea || 0) > 0;
-    const hsnGst = [line.hsn ? 'HSN: ' + line.hsn : '', line.gstRate > 0 ? `GST ${this.fmtQty(line.gstRate)}%` : ''].filter(Boolean).join(' · ');
+    // With HSN/SAC and GST % columns (invoices) they are not repeated under the name.
+    const hsnGst = taxColumns ? '' : [line.hsn ? 'HSN: ' + line.hsn : '', line.gstRate > 0 ? `GST ${this.fmtQty(line.gstRate)}%` : ''].filter(Boolean).join(' · ');
     return {
+      hsn: line.hsn || '–',
+      gst: line.gstRate > 0 ? `${this.fmtQty(line.gstRate)}%` : '0%',
       description: line.name || '',
       sub: [line.description, hsnGst].filter(Boolean).join('\n'),
       size,
-      sizeSub: size && line.areaPerPiece > 0 ? `${areaLabel(line.areaPerPiece, line.unit)} each` : '',
-      area: showArea ? areaLabel(line.totalArea, line.unit) : '',
+      sizeSub: size && line.areaPerPiece > 0 ? `${areaLabel(line.areaPerPiece, line.unit, line.dimensionUnit)} each` : '',
+      area: showArea ? areaLabel(line.totalArea, line.unit, line.dimensionUnit) : '',
       qty: showArea ? this.fmtQty(line.quantity) : this.formatQtyWithUnit(line.quantity, line.unit),
       rate: this.fmtNum(line.rate),
       rateSub: showArea ? `per ${areaUnit.label}` : '',
@@ -601,10 +605,26 @@ class PDFService {
         amount: item.totalAmount != null ? item.totalAmount : (item.quantity || 0) * (item.unitPrice || 0),
         length: item.length,
         width: item.width,
+        dimensionUnit: item.dimensionUnit,
         areaPerPiece,
         totalArea: isArea ? item.totalSquareFeet || 0 : 0
       });
     });
+    // A design-only bill lists its design charge (with SAC and rate) as the
+    // table's line, so the table is never empty; otherwise the design charge
+    // is its own row in the totals, as before.
+    if ((invoice.designCharge || 0) > 0 && !(invoice.items || []).length) {
+      items.push({ ...this.itemRow({
+        name: 'Design charge',
+        description: 'Design & pre-press',
+        hsn: invoice.designChargeSacCode,
+        gstRate: invoice.noGst ? 0 : invoice.designChargeGstRate || 0,
+        quantity: 1,
+        unit: 'nos',
+        rate: invoice.designCharge,
+        amount: invoice.designCharge
+      }), qty: '1' });
+    }
 
     const subtotal = invoice.subtotal != null ? invoice.subtotal : (invoice.items || []).reduce((s, i) => s + (i.totalAmount || 0), 0);
     const designCharge = invoice.designCharge || 0;
@@ -631,10 +651,12 @@ class PDFService {
     ];
     const taxableAmount = invoice.taxableAmount != null ? invoice.taxableAmount : round2(subtotal + designCharge - discount);
 
-    const summary = [{ label: 'Subtotal', value: money(subtotal) }];
-    if (designCharge > 0) summary.push({ label: 'Design Charge', value: money(designCharge) });
+    const summary = [];
+    if ((invoice.items || []).length) summary.push({ label: 'Subtotal', value: money(subtotal) });
+    if (designCharge > 0) summary.push({ label: invoice.designChargeSacCode ? `Design Charge (SAC ${invoice.designChargeSacCode})` : 'Design Charge', value: money(designCharge) });
     if (discount > 0) summary.push({ label: 'Discount', value: '- ' + money(discount) });
     summary.push(...this.taxRows(taxParts, taxableAmount, money));
+    if (Number(invoice.roundOffAmount)) summary.push({ label: 'Round off', value: (invoice.roundOffAmount > 0 ? '+ ' : '- ') + money(Math.abs(invoice.roundOffAmount)) });
     summary.push({ label: 'Total', value: money(total), bold: true });
     if (paid > 0 && paid < total) {
       summary.push({ label: 'Paid', value: money(paid) });
@@ -647,8 +669,12 @@ class PDFService {
       number: invoice.invoiceNumber || '',
       meta: [
         { label: 'Invoice Date', value: docDate(invoice.invoiceDate || Date.now()) },
-        ...(invoice.dueDate ? [{ label: 'Due Date', value: docDate(invoice.dueDate) }] : [])
+        ...(invoice.dueDate ? [{ label: 'Due Date', value: docDate(invoice.dueDate) }] : []),
+        ...(invoice.placeOfSupply ? [{ label: 'Place of Supply', value: placeOfSupplyLabel(invoice.placeOfSupply) || invoice.placeOfSupply }] : []),
+        ...(invoice.reverseCharge ? [{ label: 'Reverse Charge', value: 'Yes' }] : [])
       ],
+      // Ruled as a full grid (cell borders), the columns as before.
+      grid: true,
       badge: total > 0 && paid >= total ? { text: 'FULLY PAID', color: PRINT.success } : null,
       company: companyInfo,
       customer: { name: custName, lines: custLines },
@@ -793,16 +819,22 @@ class PDFService {
     const onAccount = round2(Math.max(0, amount - applied));
     const methodLabel = String(payment.paymentMethod || '').replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
     const valid = payment.status === 'completed';
-    const outstanding = round2((allocations || []).reduce((s, a) => s + (Number(invoices[String(a.invoiceId)]?.balanceAmount) || 0), 0));
+    // Per invoice, as of this payment (routes/payments.js receiptSnapshots):
+    // invoice total, paid before, this payment, paid so far, balance after.
+    // Without a snapshot, the invoice's current balance.
+    const snap = (a) => invoices[String(a.invoiceId)]?.receipt;
+    const outstanding = round2((allocations || []).reduce((s, a) => s + (snap(a) ? snap(a).balanceAfter : Number(invoices[String(a.invoiceId)]?.balanceAmount) || 0), 0));
+    const paidSoFar = round2((allocations || []).reduce((s, a) => s + (snap(a)?.paidSoFar || 0), 0));
     const summary = [{ label: 'Amount Received', value: money(amount), bold: true }];
     if (applied > 0) summary.push({ label: 'Applied to Invoices', value: money(applied) });
     if (onAccount > 0) summary.push({ label: 'Held on Account', value: money(onAccount) });
+    if ((allocations || []).some(snap)) summary.push({ label: 'Total Paid So Far on These Invoices', value: money(paidSoFar) });
     if ((allocations || []).length) summary.push({ label: 'Balance Still Due on These Invoices', value: money(outstanding), strong: outstanding > 0 });
     const badge = valid ? null : { text: String(payment.status || '').toUpperCase(), color: '#B42318' };
     return {
       type: 'PAYMENT RECEIPT',
       numberLabel: 'Receipt No.',
-      number: payment.paymentId || '',
+      number: payment.receiptNumber || payment.paymentId || '',
       meta: [
         { label: 'Receipt Date', value: docDate(payment.paymentDate || payment.createdAt || Date.now()) },
         { label: 'Payment Method', value: methodLabel || '-' },
@@ -814,13 +846,31 @@ class PDFService {
       customer: { name: payment.customerName || customer.name || 'N/A', lines: [customer.gstNumber && `GSTIN: ${customer.gstNumber}`, customer.phone, customer.email].filter(Boolean) },
       billingLines: this.splitAddress(typeof customer.address === 'string' ? customer.address : ''),
       shippingLines: [],
+      ...((allocations || []).some(snap) ? {
+        columns: [
+          { key: 'sno', head: '#', w: 22, align: 'left' },
+          { key: 'desc', head: 'Invoice', align: 'left' },
+          { key: 'total', head: 'Invoice Total', w: 86 },
+          { key: 'before', head: 'Paid Before', w: 80 },
+          { key: 'this', head: 'This Payment', w: 84 },
+          { key: 'after', head: 'Balance After', w: 86 }
+        ]
+      } : {}),
       items: (allocations || []).length
-        ? allocations.map((a) => this.itemRow({
-          name: `Payment against invoice ${invoices[String(a.invoiceId)]?.invoiceNumber || a.invoiceNumber || ''}`.trim(),
-          quantity: 1,
-          rate: a.amount,
-          amount: a.amount
-        }))
+        ? allocations.map((a) => {
+          const number = invoices[String(a.invoiceId)]?.invoiceNumber || a.invoiceNumber || '';
+          const sn = snap(a);
+          if (!sn) return this.itemRow({ name: `Payment against invoice ${number}`.trim(), quantity: 1, rate: a.amount, amount: a.amount });
+          return {
+            cells: {
+              desc: [`Payment against invoice ${number}`.trim(), `Paid so far ${this.fmtNum(sn.paidSoFar)}`],
+              total: [this.fmtNum(sn.invoiceTotal)],
+              before: [this.fmtNum(sn.paidBefore)],
+              this: [this.fmtNum(a.amount)],
+              after: [this.fmtNum(sn.balanceAfter)]
+            }
+          };
+        })
         : [this.itemRow({ name: 'Payment received on account', quantity: 1, rate: amount, amount })],
       bankLines: [],
       summary,
@@ -875,6 +925,7 @@ class PDFService {
         amount: item.total_amount != null ? item.total_amount - (item.tax_amount || 0) : (item.quantity || 0) * (item.unit_price || 0),
         length: item.length,
         width: item.width,
+        dimensionUnit: item.dimension_unit,
         areaPerPiece: item.area_per_piece,
         totalArea: item.total_area
       })
@@ -1130,25 +1181,37 @@ class PDFService {
     // Size and Area appear when a line is priced by area (6 × 4 ft, 24 sq ft
     // each, 240 sq ft for 10 pieces); otherwise their width goes to Description.
     const hasArea = d.items.some((it) => it.size || it.area);
-    const cols = hasArea
-      ? [{ key: 'sno', head: '#', w: 22 }, { key: 'desc', head: 'Item & Description' }, { key: 'size', head: 'Size (L × W)', w: 76 }, { key: 'area', head: 'Area', w: 62 }, { key: 'qty', head: 'Qty', w: 52 }, { key: 'rate', head: 'Rate', w: 70 }, { key: 'amount', head: 'Amount', w: 88 }]
-      : [{ key: 'sno', head: '#', w: 22 }, { key: 'desc', head: 'Item & Description' }, { key: 'qty', head: 'Qty', w: 76 }, { key: 'rate', head: 'Rate', w: 86 }, { key: 'amount', head: 'Amount', w: 96 }];
+    // Invoices add HSN/SAC and GST % columns; then Size and Area share one column.
+    // A document can bring its own columns (d.columns); its items then carry
+    // `cells` keyed by column, e.g. the payment receipt's per-invoice figures.
+    const cols = d.columns
+      ? d.columns.map((c) => ({ ...c }))
+      : d.taxColumns
+      ? hasArea
+        ? [{ key: 'sno', head: '#', w: 22 }, { key: 'desc', head: 'Item & Description' }, { key: 'sizeArea', head: 'Size / Area', w: 84 }, { key: 'hsn', head: 'HSN/SAC', w: 60 }, { key: 'gst', head: 'GST', w: 36 }, { key: 'qty', head: 'Qty', w: 40 }, { key: 'rate', head: 'Rate', w: 58 }, { key: 'amount', head: 'Amount', w: 78 }]
+        : [{ key: 'sno', head: '#', w: 22 }, { key: 'desc', head: 'Item & Description' }, { key: 'hsn', head: 'HSN/SAC', w: 62 }, { key: 'gst', head: 'GST', w: 40 }, { key: 'qty', head: 'Qty', w: 60 }, { key: 'rate', head: 'Rate', w: 72 }, { key: 'amount', head: 'Amount', w: 86 }]
+      : hasArea
+        ? [{ key: 'sno', head: '#', w: 22 }, { key: 'desc', head: 'Item & Description' }, { key: 'size', head: 'Size (L × W)', w: 76 }, { key: 'area', head: 'Area', w: 62 }, { key: 'qty', head: 'Qty', w: 52 }, { key: 'rate', head: 'Rate', w: 70 }, { key: 'amount', head: 'Amount', w: 88 }]
+        : [{ key: 'sno', head: '#', w: 22 }, { key: 'desc', head: 'Item & Description' }, { key: 'qty', head: 'Qty', w: 76 }, { key: 'rate', head: 'Rate', w: 86 }, { key: 'amount', head: 'Amount', w: 96 }];
     const fixedW = cols.reduce((sum, c) => sum + (c.w || 0), 0);
     let cx = left;
     for (const c of cols) {
       c.w = c.w || W - fixedW;
       c.x = cx;
-      c.align = c.key === 'sno' || c.key === 'desc' ? 'left' : 'right';
+      c.align = c.align || (['sno', 'desc', 'hsn', 'sizeArea'].includes(c.key) ? 'left' : 'right');
       cx += c.w;
     }
     const PAD = 5;
     const ROW_PAD = 5;
     const TH_H = 22;
-    const cellsOf = (it, i) => ({
+    const cellsOf = (it, i) => it.cells ? { sno: [String(i + 1)], ...it.cells } : ({
       sno: [String(i + 1)],
       desc: [it.description, it.sub],
       size: [it.size || '–', it.sizeSub],
       area: [it.area || '–'],
+      sizeArea: [it.size || '–', [it.area, it.sizeSub].filter(Boolean).join('\n')],
+      hsn: [it.hsn || '–'],
+      gst: [it.gst || '–'],
       qty: [it.qty],
       rate: [it.rate, it.rateSub],
       amount: [it.amount]
@@ -1163,13 +1226,23 @@ class PDFService {
         })
       ) + ROW_PAD * 2;
     // The heading row is ruled above and below rather than shaded: no tint on paper.
+    // A grid (cell borders) for documents that ask for one, e.g. invoices.
+    const vlines = (top, bottomY) => {
+      if (!d.grid) return;
+      doc.save().lineWidth(0.5).strokeColor(C.hair);
+      for (const x of [left, ...cols.map((c) => c.x + c.w)]) doc.moveTo(x, top).lineTo(x, bottomY).stroke();
+      doc.restore();
+    };
     const tableHead = () => {
       rule(y, C.hair, 0.75);
+      const top = y;
       for (const c of cols) write(c.head, c.x + PAD, y + 6.5, S.th, { bold: true, color: C.ink, width: c.w - PAD * 2, align: c.align });
       y += TH_H;
+      vlines(top, y);
       rule(y, C.ink, 0.9);
     };
     const drawRow = (cells, h) => {
+      vlines(y, y + h);
       for (const c of cols) {
         const [main, sub] = cells[c.key];
         const w = c.w - PAD * 2;
@@ -1250,8 +1323,13 @@ class PDFService {
     const upiH = upiText ? measure('UPI ID', S.label, payW, true) + measure(upiText, upiSize, upiW, true) : 0;
     const payH = hasPay ? LABEL_H + (qr ? QR + 4 : 0) + upiH + (d.paymentLink ? 2 + measure(d.paymentLink, 9, payW) : 0) : 0;
     const signer = 'For ' + (d.company.name || 'Company');
+    // A label too long for its column wraps; its row grows so the next row
+    // never prints over it (e.g. "Balance Still Due on These Invoices").
+    const sumRowH = (s) => s.bold
+      ? Math.max(TOTAL_ROW + 2, 6.5 + measure(s.label, S.total, 70, true) + 2)
+      : Math.max(SUM_ROW, measure(s.label, S.sum, sumW * 0.5 - 8, !!s.strong) + 3);
     const sumH =
-      d.summary.reduce((h, s) => h + (s.bold ? TOTAL_ROW + 4 : SUM_ROW), 0) +
+      d.summary.reduce((h, s) => h + sumRowH(s) + (s.bold ? 2 : 0), 0) +
       22 + measure(signer, S.sign, sumW, true) + SIGN_SPACE + 4 + 13;
 
     y += 12;
@@ -1267,12 +1345,12 @@ class PDFService {
         doc.save().moveTo(sumX, sy).lineTo(right, sy).lineWidth(0.9).dash(3, { space: 2 }).strokeColor(PRINT.line).stroke().restore();
         write(s.label, sumX + 8, sy + 6.5, S.total, { bold: true, color: C.brand, width: 70 });
         write(s.value, sumX + 78, sy + 6.5, S.total, { bold: true, color: C.brand, width: sumW - 86, align: 'right', features: TNUM });
-        sy += TOTAL_ROW + 2;
+        sy += sumRowH(s);
       } else {
         const color = s.strong ? C.ink : C.text;
         write(s.label, sumX + 8, sy, S.sum, { bold: !!s.strong, color, width: sumW * 0.5 - 8 });
         write(s.value, sumX + sumW * 0.5, sy, S.sum, { bold: !!s.strong, color, width: sumW * 0.5 - 8, align: 'right', features: TNUM });
-        sy += SUM_ROW;
+        sy += sumRowH(s);
       }
     }
     sy = write(signer, sumX, sy + 22, S.sign, { bold: true, color: C.ink, width: sumW, align: 'right' }) + SIGN_SPACE;

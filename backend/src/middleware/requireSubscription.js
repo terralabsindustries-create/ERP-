@@ -20,6 +20,8 @@ const isOpenWithoutPlan = (req) => {
 };
 
 const requireSubscription = (req, res, next) => {
+  // Paid plans are switched off until PLANS_ENABLED=true.
+  if (process.env.PLANS_ENABLED !== 'true') return next();
   if (isOpenWithoutPlan(req)) return next();
   return protect(req, res, async () => {
     try {

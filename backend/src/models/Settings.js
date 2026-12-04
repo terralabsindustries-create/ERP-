@@ -195,6 +195,15 @@ const settingsSchema = new mongoose.Schema({
       verifyToken: String
     }
   },
+  // The approved WhatsApp template "your job is ready" messages use. Without
+  // one, notify-ready sends free text, which Meta delivers only within 24 hours
+  // of the customer's last message. Mapping: { '1': 'customerName', ... } over
+  // customerName, jobTitle, jobNumber, businessName (as payment reminders do).
+  jobReadyNotification: {
+    metaTemplateName: { type: String, trim: true },
+    metaTemplateLanguage: { type: String, trim: true },
+    templateVariableMapping: { type: Map, of: String }
+  },
   paymentReminders: {
     enabled: { type: Boolean, default: false },
     daysAfterDue: { type: Number, default: 1, min: 0 },
@@ -242,6 +251,10 @@ const settingsSchema = new mongoose.Schema({
   },
 
   // Revenue Analytics Settings
+  // Optional whole-rupee round-off on new invoices (off by default); shown as its own line.
+  invoiceRoundOff: { enabled: { type: Boolean, default: false } },
+  // Invoice due date for customers with no terms of their own.
+  defaultPaymentTermsDays: { type: Number, min: 0, max: 365, default: 30 },
   monthlyRevenueTarget: {
     type: Number,
     default: 100000, // Default target: ₹1,00,000

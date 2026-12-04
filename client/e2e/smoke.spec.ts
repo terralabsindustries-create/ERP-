@@ -110,37 +110,18 @@ test.describe("API failures never look like empty data", () => {
   });
 });
 
-test.describe("Pricing Master", () => {
+test.describe("Product & pricing (one pricing source)", () => {
   test.beforeEach(async ({ page }) => signIn(page));
 
-  test("create an item with quantity slabs, see ranges and the price preview, reject a duplicate quantity", async ({ page }) => {
+  test("the old Pricing Master address opens the single product and pricing page", async ({ page }) => {
     await page.goto("/pricing");
-    await page.getByRole("button", { name: "New item" }).click();
-    await page.getByLabel("Item name").fill("E2E 13x19 Art Simplex");
-    for (const [i, [q, r]] of [["1", "25"], ["11", "23"], ["50", "22"]].entries()) {
-      await page.getByRole("button", { name: "Add new quantity" }).click();
-      await page.getByLabel(`Minimum quantity ${i + 1}`).fill(q);
-      await page.getByLabel(`Unit rate ${i + 1}`).fill(r);
-    }
-    await expect(page.getByText("1 – 10 units")).toBeVisible();
-    await expect(page.getByText("50 and above units")).toBeVisible();
-    await page.getByLabel("Price preview quantity").fill("75");
-    await expect(page.locator("[aria-live=polite]").last()).toContainText(/75 × ₹22(\.00)? = ₹1,947(\.00)?/); // 1,650 + 18% GST
-    // duplicate quantity is flagged immediately and blocks saving
-    await page.getByRole("button", { name: "Add new quantity" }).click();
-    await page.getByLabel("Minimum quantity 4").fill("11");
-    await page.getByLabel("Unit rate 4").fill("9");
-    await expect(page.getByRole("alert").filter({ hasText: "appears more than once" })).toBeVisible();
-    await page.getByRole("button", { name: "Delete slab 4" }).click();
-    await expect(page.getByRole("alert").filter({ hasText: "appears more than once" })).toHaveCount(0);
-    await page.getByRole("button", { name: "Save", exact: true }).click();
-    await expect(page.getByText("E2E 13x19 Art Simplex").first()).toBeVisible();
+    await expect(page).toHaveURL(/\/product-rates/);
+    await expect(page.getByRole("heading", { name: /Product rates/i })).toBeVisible();
   });
 
-  test("an API failure on the item list is an error with Retry, not an empty list", async ({ page }) => {
-    await page.route("**/api/price-items?**", (route) => route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ status: "error", message: "boom" }) }));
-    await page.goto("/pricing");
-    await expect(page.getByRole("alert").filter({ hasText: /load items|boom/i })).toBeVisible();
-    await expect(page.getByText("No items yet")).toHaveCount(0);
+  test("an API failure on the product list is an error with Retry, not an empty list", async ({ page }) => {
+    await page.route("**/api/product-rates?**", (route) => route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ status: "error", message: "boom" }) }));
+    await page.goto("/product-rates");
+    await expect(page.getByRole("alert").filter({ hasText: /boom|load/i })).toBeVisible();
   });
 });

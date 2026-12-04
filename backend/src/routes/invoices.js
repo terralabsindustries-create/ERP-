@@ -24,10 +24,15 @@ const { parseDesignCharge, parseGstRate, priceInvoiceDocument, HSN_PATTERN } = r
 
 // Bills marked "No GST" stay visible only to logins granted
 // "Invoicing (View No GST)".
-const noGstVisibility = (user) => (userCan(user, 'Invoicing (View No GST)') ? {} : { noGst: { $ne: true } });
+// Shared with the dashboard (utils/invoiceViews.js), so its figures match this list.
+const invoiceViews = require('../utils/invoiceViews');
+const { noGstVisibility } = invoiceViews;
 const { staffScopeQuery } = require('../utils/dataScopeHelper');
 const { orgScope, orgMemberIds } = require('../utils/accessScope');
 const { jobScope } = require('../utils/jobAccess');
+const approvalRules = require('../utils/invoiceApproval');
+const { invoiceReadScope } = require('../utils/invoiceScope');
+const { billingHoldProblem } = require('../utils/jobBillingHold');
 const { sendWhatsAppMessage, buildTemplateVariables } = require('../utils/metaWhatsApp');
 
 const { idempotent } = require('../middleware/idempotency');
@@ -94,26 +99,24 @@ async function paymentsBlock(invoice, action) {
   };
 }
 
-const startOfToday = () => {
-  const d = new Date();
-  d.setHours(0, 0, 0, 0);
-  return d;
-};
+// India's calendar day, whatever the server's clock (utils/invoiceViews.js).
+const startOfToday = () => invoiceViews.istStartOfToday();
 
-// The views of the invoice list. "Unpaid" and "overdue" only count issued
-// invoices: a draft or a cancelled invoice is not owed.
+// The views of the invoice list. "Unpaid" and "overdue" (utils/invoiceViews.js)
+// count only bills that are owed: not a draft, cancelled or refunded bill.
 const ISSUED = { status: { $nin: ['draft', 'cancelled'] } };
-// Paid means marked paid with nothing left due. Older invoices could be marked
-// paid with no money recorded (the old payment-status dialog); they still owe
-// their balance, so they count as unpaid until the money is recorded.
+// Paid means marked paid with nothing left due (see utils/invoiceViews.js).
 const SETTLED = { paymentStatus: 'paid', balanceAmount: { $lte: 0.005 } };
-const OWED = { $or: [{ paymentStatus: { $ne: 'paid' } }, { balanceAmount: { $gt: 0.005 } }] };
 const INVOICE_VIEWS = {
   draft: () => ({ status: 'draft' }),
-  unpaid: () => ({ ...ISSUED, ...OWED }),
-  overdue: () => ({ ...ISSUED, ...OWED, dueDate: { $lt: startOfToday() } }),
+  // Same rule as the dashboard: a refunded bill is not owed either.
+  unpaid: () => invoiceViews.owed(),
+  overdue: () => invoiceViews.overdue(),
   paid: () => ({ ...ISSUED, ...SETTLED }),
-  cancelled: () => ({ status: 'cancelled' })
+  cancelled: () => ({ status: 'cancelled' }),
+  // Printing-team review (routes/invoiceApprovals.js). Bills without a review record count as approved.
+  pending_approval: () => ({ 'approval.status': 'pending', status: { $ne: 'cancelled' } }),
+  rejected: () => ({ 'approval.status': 'rejected', status: { $ne: 'cancelled' } })
 };
 
 // A delivery record belongs to a job, not an invoice line. Keep the unpaid
@@ -197,6 +200,16 @@ async function getCompanyInfo(user) {
 
 // Validation rules. The line rules apply to create, and to an edit that sends lines.
 const INVOICE_UNITS = Invoice.schema.path('items').schema.path('unit').enumValues;
+// GST rates in force or still found on bills: the slabs (0, 5, 12, 18, 28, 40
+// after the 2025 revision keeps 0/5/18/40) and the special rates (0.1, 0.25, 1,
+// 1.5, 3, 6, 7.5). Anything else is a typing slip, not a GST rate.
+const GST_RATES = [0, 0.1, 0.25, 1, 1.5, 3, 5, 6, 7.5, 12, 18, 28, 40];
+const isGstSlab = (v) => {
+  if (v === null || v === undefined) return true;
+  const n = parseGstRate(v);
+  return n !== null && GST_RATES.some((r) => Math.abs(r - n) < 1e-9);
+};
+const GST_RATE_MESSAGE = `GST rate must be one of ${GST_RATES.join(', ')}%`;
 const lineValidation = [
   body('items.*.itemName').trim().notEmpty().withMessage('Item name is required'),
   body('items.*.quantity').isFloat({ min: 0.01 }).withMessage('Quantity must be greater than 0'),
@@ -209,6 +222,11 @@ const lineValidation = [
   body('designCharge').optional({ values: 'falsy' }).custom((v) => parseDesignCharge(v) !== null).withMessage('Design charge must be an amount of 0 or more'),
   body('designCharge.gstRate').optional({ values: 'null' }).custom((v) => parseGstRate(v) !== null).withMessage('The design charge GST rate must be from 0 to 100%'),
   body('designChargeGstRate').optional({ values: 'null' }).custom((v) => parseGstRate(v) !== null).withMessage('The design charge GST rate must be from 0 to 100%'),
+  body('items.*.gstRate').optional({ values: 'null' }).custom(isGstSlab).withMessage(GST_RATE_MESSAGE),
+  body('designChargeGstRate').optional({ values: 'null' }).custom(isGstSlab).withMessage(`Design charge: ${GST_RATE_MESSAGE}`),
+  body('designCharge.gstRate').optional({ values: 'null' }).custom(isGstSlab).withMessage(`Design charge: ${GST_RATE_MESSAGE}`),
+  body('designChargeSacCode').optional({ values: 'falsy' }).trim().matches(/^\d{6}$/).withMessage('SAC is 6 digits'),
+  body('placeOfSupply').optional({ values: 'falsy' }).custom((v) => !!require('../utils/gstStates').stateCodeOf(v)).withMessage('Place of supply must be a GST state code or state name'),
   body('discountAmount').optional({ values: 'falsy' }).isFloat({ min: 0 }).withMessage('Discount cannot be negative'),
   body('isInterState').optional({ values: 'null' }).isBoolean().withMessage('isInterState must be true or false')
 ];
@@ -269,7 +287,9 @@ router.get('/pending-jobs', protect, requirePermission('Invoicing: Create & Edit
     const filter = {
       ...jobScope(req.user),
       _id: { $nin: invoicedJobIds },
-      status: { $ne: 'cancelled' }
+      status: { $ne: 'cancelled' },
+      // A job marked "Not billed – do not invoice" is not waiting to be billed.
+      'billingHold.active': { $ne: true }
     };
     const search = String(req.query.search || '').trim();
     if (search) filter.title = { $regex: escapeRegex(search), $options: 'i' };
@@ -321,7 +341,7 @@ router.get('/', protect, [
 
     // Build query - staff see only the invoices they created; the admin and
     // view-all logins see every invoice in the dataScope
-    const queryConditions = [staffScopeQuery(req.user), noGstVisibility(req.user)];
+    const queryConditions = [await invoiceReadScope(req.user), noGstVisibility(req.user)];
 
     // Used to find a job's invoices, e.g. when opening one for editing from
     // the job list.
@@ -507,7 +527,7 @@ router.patch('/:id/fulfillment', protect, requirePermission('Delivery: Update St
 // @access  Private
 router.get('/:id', protect, async (req, res) => {
   try {
-    const findQuery = { _id: req.params.id, ...staffScopeQuery(req.user), ...noGstVisibility(req.user) };
+    const findQuery = { $and: [{ _id: req.params.id }, await invoiceReadScope(req.user), noGstVisibility(req.user)] };
 
     const invoice = await Invoice.findOne(findQuery)
       .populate('customerId', 'name email phone gstNumber address')
@@ -559,18 +579,30 @@ router.get('/:id', protect, async (req, res) => {
 // @access  Private
 router.post('/', protect, requirePermission('Invoicing: Create & Edit'), idempotent, invoiceValidation, validate, async (req, res) => {
   try {
-    // Set default due date if not provided (30 days from invoice date)
-    if (!req.body.dueDate || req.body.dueDate === '') {
-      const defaultDueDate = req.body.invoiceDate ? new Date(req.body.invoiceDate) : new Date();
-      defaultDueDate.setDate(defaultDueDate.getDate() + 30);
-      req.body.dueDate = defaultDueDate.toISOString().split('T')[0];
-    }
+    // The due date is worked out below from the invoice date and payment
+    // terms; one typed by the user is kept and recorded as an override.
+    const requestedDueDate = req.body.dueDate || undefined;
+    delete req.body.dueDate;
 
     // Every money figure is recomputed here from quantity, dimensions, unit
     // price and each line's GST rate. The client sends its own totals for
     // display, but they are never trusted. Line prices are before tax — a job
     // ticket's GST-inclusive item totals are never taken, so GST is added once.
-    const isInterState = req.body.isInterState === true;
+    // IGST or CGST+SGST is worked out from the place of supply against the
+    // business's state (utils/gstPlace.js); a choice sent with the request is
+    // honoured but flagged when it contradicts the rules.
+    let gstPlace;
+    {
+      const { determinePlace } = require('../utils/gstPlace');
+      const custId = idOf(req.body.customerId);
+      const cust = !mongoose.isValidObjectId(custId) ? null : await Customer.findOne({ _id: custId, ...(req.user.dataScope ? { dataScope: req.user.dataScope } : { userId: req.user._id }) }).select('gstNumber state').lean();
+      const settings = await businessSettings(req.user);
+      gstPlace = determinePlace({
+        supplierState: settings.gstNumber || settings.companyAddress?.state, customer: cust || {},
+        explicitPlace: req.body.placeOfSupply, explicitInterState: typeof req.body.isInterState === 'boolean' ? req.body.isInterState : undefined
+      });
+    }
+    const isInterState = gstPlace.isInterState;
     let pricedItems;
     try {
       pricedItems = await resolveLinePrices(req.body.items, { user: req.user, customerId: req.body.customerId, canOverride: userCan(req.user, 'Pricing Master: Override Price') });
@@ -626,6 +658,8 @@ router.post('/', protect, requirePermission('Invoicing: Create & Edit'), idempot
       const link = await linkableJob(req.user, jobId, customer._id);
       if (link.problem) return res.status(link.problem.status).json({ status: 'error', message: link.problem.message });
       job = link.job;
+      const hold = await billingHoldProblem(req.user, jobId);
+      if (hold) return res.status(409).json(hold);
 
       // A job ticket already billed is not billed again by accident (a stale
       // Job Tickets page, a second tab, a second person). Billing it in parts
@@ -660,7 +694,7 @@ router.post('/', protect, requirePermission('Invoicing: Create & Edit'), idempot
       customerGstNumber: customer.gstNumber,
       customerAddress: customer.address,
       invoiceDate: req.body.invoiceDate || new Date(),
-      dueDate: req.body.dueDate,
+      dueDate: undefined, // set from the payment terms just below
       items: lines,
       ...design,
       discountAmount: totals.discount,
@@ -671,22 +705,38 @@ router.post('/', protect, requirePermission('Invoicing: Create & Edit'), idempot
       totalAmount: totals.total,
       noGst: false,
       isInterState,
-      paymentTerms: req.body.paymentTerms || undefined,
       notes: req.body.notes,
       // Older job dialogs send terms_conditions.
       termsAndConditions: req.body.termsAndConditions ?? req.body.terms_conditions,
-      userId: req.user._id
+      userId: req.user._id,
+      // The printing team reviews the bill unless its creator may approve bills.
+      approval: approvalRules.initialApproval(req.user)
     };
+    {
+      const { dueDateFor } = require('../utils/paymentTerms');
+      const settingsForTerms = await businessSettings(req.user);
+      Object.assign(invoiceData, (({ dueDate, paymentTerms, dueDateOverridden }) => ({ dueDate, paymentTerms, dueDateOverridden }))(
+        dueDateFor({ invoiceDate: req.body.invoiceDate, requestedDueDate, requested: req.body.paymentTerms, customer, settings: settingsForTerms })
+      ));
+    }
+    {
+      const { roundOffFor } = require('../utils/roundOff');
+      invoiceData.roundOffAmount = roundOffFor(await businessSettings(req.user), totals.total);
+    }
     if (req.body.status) invoiceData.status = req.body.status;
+    // SAC of the design service: as sent, else the job ticket's design charge SAC.
+    {
+      const sac = String(req.body.designChargeSacCode ?? (req.body.designCharge && typeof req.body.designCharge === 'object' ? req.body.designCharge.sacCode : '') ?? '').trim();
+      if (sac) invoiceData.designChargeSacCode = sac;
+    }
     // Place of supply: chosen, else from the customer's GSTIN, else (intra-state)
     // the business's own state from its GSTIN or address.
     {
       const { stateCodeOf } = require('../utils/gstStates');
-      let pos = stateCodeOf(req.body.placeOfSupply) || stateCodeOf(customer.gstNumber);
-      if (!pos && !isInterState) {
-        const settings = await businessSettings(req.user);
-        pos = stateCodeOf(settings.gstNumber) || stateCodeOf(settings.companyAddress?.state);
+      if (req.body.placeOfSupply && !stateCodeOf(req.body.placeOfSupply)) {
+        return res.status(400).json({ status: 'error', message: 'Place of supply must be a GST state code or state name.' });
       }
+      const pos = gstPlace.placeOfSupply;
       if (pos) invoiceData.placeOfSupply = pos;
       if (req.body.reverseCharge === true) invoiceData.reverseCharge = true;
     }
@@ -825,6 +875,9 @@ router.put('/:id', protect, requirePermission('Invoicing: Create & Edit'), [
         return res.status(400).json({ status: 'error', message: 'Add an item or a design charge above 0' });
       }
       newTotal = invoice.noGst ? priced.totals.taxableAmount : priced.totals.total;
+      // A draft follows the business's round-off setting; an issued invoice's figures are locked by this point.
+      invoice.roundOffAmount = require('../utils/roundOff').roundOffFor(await businessSettings(req.user), newTotal);
+      newTotal = Math.round((newTotal + invoice.roundOffAmount + Number.EPSILON) * 100) / 100;
       if (newTotal + 0.001 < (invoice.paidAmount || 0)) {
         return res.status(400).json({
           status: 'error',
@@ -864,6 +917,10 @@ router.put('/:id', protect, requirePermission('Invoicing: Create & Edit'), [
     if (invoice.jobId && (invoice.isModified('jobId') || invoice.isModified('customerId'))) {
       const link = await linkableJob(req.user, invoice.jobId, invoice.customerId);
       if (link.problem) return res.status(link.problem.status).json({ status: 'error', message: link.problem.message });
+      if (invoice.isModified('jobId')) {
+        const hold = await billingHoldProblem(req.user, invoice.jobId);
+        if (hold) return res.status(409).json(hold);
+      }
       invoice.jobTitle = link.job.title;
     } else if (invoice.jobId) {
       // The same job ticket: take its current title. One deleted since keeps
@@ -892,6 +949,17 @@ router.put('/:id', protect, requirePermission('Invoicing: Create & Edit'), [
     // Saved only over the version read above: a payment recorded meanwhile
     // moved paidAmount, and the totals here were worked out without it.
     invoice.increment();
+    if (req.body.designChargeSacCode !== undefined) {
+      const sac = String(req.body.designChargeSacCode || '').trim();
+      if (sac && !/^\d{6}$/.test(sac)) return res.status(400).json({ status: 'error', message: 'SAC is 6 digits' });
+      invoice.designChargeSacCode = sac || undefined;
+    }
+    // A reviewed bill whose content changes goes back to the printing team,
+    // unless the person editing it may approve bills themselves.
+    if (invoice.approval?.status && invoice.approval.status !== 'pending' && invoice.isModified() && !approvalRules.canApprove(req.user)) {
+      invoice.approval.status = 'pending';
+      invoice.approval.history.push({ action: 'resubmitted', ...approvalRules.actor(req.user), at: new Date(), note: 'Edited after review' });
+    }
     try {
       await invoice.save();
     } catch (error) {
@@ -1041,15 +1109,16 @@ router.get('/stats/summary', protect, async (req, res) => {
 // @access  Private (Invoicing)
 router.get('/stats/views', protect, async (req, res) => {
   try {
-    const base = { $and: [staffScopeQuery(req.user), noGstVisibility(req.user)] };
-    const monthStart = new Date();
-    monthStart.setDate(1);
-    monthStart.setHours(0, 0, 0, 0);
+    // The bills the list shows this login (a designer's job bills included),
+    // so each view's count matches its list.
+    const base = await invoiceViews.invoiceListScope(req.user);
+    const monthStart = invoiceViews.istStartOfMonth();
     const today = startOfToday();
     const issued = { $not: { $in: ['$status', ['draft', 'cancelled']] } };
-    // Same rule as SETTLED / OWED above.
+    // Same rule as SETTLED above.
     const settled = { $and: [{ $eq: ['$paymentStatus', 'paid'] }, { $lte: [{ $ifNull: ['$balanceAmount', 0] }, 0.005] }] };
-    const owed = { $and: [issued, { $not: [settled] }] };
+    // Same rule as the unpaid view and the dashboard (utils/invoiceViews.js).
+    const owed = invoiceViews.owedExpr;
     const [row] = await Invoice.aggregate([
       { $match: base },
       {
@@ -1073,7 +1142,7 @@ router.get('/stats/views', protect, async (req, res) => {
     // paidAmount also includes direct balance entries, including old invoices
     // created before manualPaidAmount was stored. Reconcile against actual
     // completed payment allocations so the UI can explain the difference.
-    const paidInvoices = await Invoice.find({ $and: [staffScopeQuery(req.user), noGstVisibility(req.user), ISSUED, { paidAmount: { $gt: 0 } }] })
+    const paidInvoices = await Invoice.find({ $and: [base, ISSUED, { paidAmount: { $gt: 0 } }] })
       .select('_id invoiceNumber paidAmount')
       .lean();
     const invoiceIds = paidInvoices.map((invoice) => invoice._id);
@@ -1371,10 +1440,7 @@ router.get('/:id/pdf', protect, async (req, res) => {
 
     console.log('📄 PDF request for invoice:', invoiceId, 'by user:', userId);
 
-    const invoice = await Invoice.findOne({
-      _id: invoiceId,
-      ...staffScopeQuery(req.user)
-    })
+    const invoice = await Invoice.findOne({ $and: [{ _id: invoiceId }, await invoiceReadScope(req.user), noGstVisibility(req.user)] })
     .populate('customerId', 'name email phone address gstNumber')
     .populate('jobId', 'title');
 
@@ -1385,6 +1451,10 @@ router.get('/:id/pdf', protect, async (req, res) => {
         message: 'Invoice not found'
       });
     }
+    // "Invoicing: Download PDF" is checked here, not only in the screens; a
+    // bill not yet approved by the printing team only reaches reviewers.
+    const pdfProblem = approvalRules.pdfAccessProblem(req.user, invoice);
+    if (pdfProblem) return res.status(pdfProblem.status).json(pdfProblem.body);
 
     console.log('✅ Invoice found:', invoice.invoiceNumber);
 
@@ -1439,11 +1509,13 @@ router.post('/:id/send-email', protect, requirePermission('Invoicing: Send Email
     const invoiceId = req.params.id;
     const { email, message } = req.body;
 
-    const query = { _id: invoiceId, ...staffScopeQuery(req.user) };
+    const query = { _id: invoiceId, ...staffScopeQuery(req.user), ...noGstVisibility(req.user) };
 
     let invoice = await Invoice.findOne(query)
       .populate('customerId', 'name email phone address gstNumber')
       .populate('jobId', 'title');
+    // Only a bill the printing team has approved goes to the customer.
+    if (invoice && !approvalRules.isApproved(invoice)) return res.status(409).json(approvalRules.notApproved(invoice, 'sent to the customer'));
 
     if (!invoice) {
       return res.status(404).json({
@@ -1528,11 +1600,13 @@ router.post('/:id/send-whatsapp', protect, requirePermission('WhatsApp: Send Mes
     const invoiceId = req.params.id;
     const { phone, metaTemplateName, metaTemplateLanguage, templateVariableMapping } = req.body;
 
-    const query = { _id: invoiceId, ...staffScopeQuery(req.user) };
+    const query = { _id: invoiceId, ...staffScopeQuery(req.user), ...noGstVisibility(req.user) };
 
     let invoice = await Invoice.findOne(query)
       .populate('customerId', 'name email phone address gstNumber')
       .populate('jobId', 'title');
+    // Only a bill the printing team has approved goes to the customer.
+    if (invoice && !approvalRules.isApproved(invoice)) return res.status(409).json(approvalRules.notApproved(invoice, 'sent to the customer'));
 
     if (!invoice) {
       return res.status(404).json({
@@ -1676,10 +1750,7 @@ router.get('/:id/print-data', protect, async (req, res) => {
     const userId = req.user._id;
     const invoiceId = req.params.id;
 
-    const invoice = await Invoice.findOne({
-      _id: invoiceId,
-      ...staffScopeQuery(req.user)
-    })
+    const invoice = await Invoice.findOne({ $and: [{ _id: invoiceId }, await invoiceReadScope(req.user), noGstVisibility(req.user)] })
     .populate('customerId', 'name email phone address gstNumber')
     .populate('jobId', 'title');
 
@@ -1688,6 +1759,10 @@ router.get('/:id/print-data', protect, async (req, res) => {
         status: 'error',
         message: 'Invoice not found'
       });
+    }
+    {
+      const pdfProblem = approvalRules.pdfAccessProblem(req.user, invoice);
+      if (pdfProblem) return res.status(pdfProblem.status).json(pdfProblem.body);
     }
 
     // Get company information from settings

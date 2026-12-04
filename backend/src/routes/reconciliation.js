@@ -1,7 +1,7 @@
 const express = require('express');
 const mongoose = require('mongoose');
 const { protect } = require('../middleware/auth');
-const { requirePermission } = require('../middleware/requirePermission');
+const { requirePermission, userCan } = require('../middleware/requirePermission');
 const { orgScope } = require('../utils/accessScope');
 const { runReconciliation, CHECKS } = require('../services/reconciliation');
 const TransactionJournal = require('../models/TransactionJournal');
@@ -56,6 +56,65 @@ router.post('/resolve', requirePermission('Reconciliation: Resolve'), async (req
     console.error('Reconciliation resolve error:', error);
     res.status(500).json({ status: 'error', message: 'Server error while resolving' });
   }
+});
+
+// POST /api/reconciliation/relink-account { entityType: 'payment'|'account_transaction', entityId, accountId, reason }
+// Points a record whose payment account is missing (or another business's) at an
+// existing account of THIS business. Never deletes or creates a transaction.
+// Needs "Accounts: Correct Balance" (admin always); the reason is mandatory; reconciled
+// entries are refused; before/after go to the protected audit log.
+router.post('/relink-account', async (req, res) => {
+  try {
+    const { entityType, entityId, accountId } = req.body || {};
+    const reason = String(req.body?.reason || '').trim();
+    if (req.user.role !== 'admin' && !userCan(req.user, 'Accounts: Correct Balance')) return res.status(403).json({ status: 'error', code: 'PERMISSION_DENIED', required: 'Accounts: Correct Balance', message: 'You are not allowed to correct account links.' });
+    if (!['payment', 'account_transaction'].includes(entityType)) return res.status(400).json({ status: 'error', message: 'Choose a payment or ledger entry' });
+    if (!mongoose.isValidObjectId(entityId) || !mongoose.isValidObjectId(accountId)) return res.status(400).json({ status: 'error', message: 'A valid record and account are required' });
+    if (reason.length < 5) return res.status(400).json({ status: 'error', code: 'VALIDATION_FAILED', message: 'Say why (at least 5 characters)', errors: [{ path: 'reason', msg: 'Say why (at least 5 characters)' }] });
+    const scope = orgScope(req.user);
+    const Model = mongoose.model(entityType === 'payment' ? 'Payment' : 'AccountTransaction');
+    const row = await Model.findOne({ _id: entityId, ...scope });
+    if (!row) return res.status(404).json({ status: 'error', message: 'Record not found' });
+    const account = await mongoose.model('PaymentAccount').findOne({ _id: accountId, ...scope }).lean();
+    if (!account) return res.status(404).json({ status: 'error', message: 'That account was not found in your business' });
+    const currentId = row.paymentAccountId && String(row.paymentAccountId);
+    const currentOk = currentId && await mongoose.model('PaymentAccount').exists({ _id: currentId, ...scope });
+    if (currentOk) return res.status(409).json({ status: 'error', message: 'This record already points at a valid account; nothing to fix.' });
+    if (row.reconciled) return res.status(409).json({ status: 'error', message: 'This entry is part of a bank reconciliation and cannot be re-linked.' });
+    const { fitsMethod } = require('../utils/paymentAccounts');
+    const method = entityType === 'payment' ? row.paymentMethod : undefined;
+    if (method && !fitsMethod(account.kind, method)) return res.status(400).json({ status: 'error', message: `${account.nickname} does not fit a ${String(method).replace('_', ' ')} payment.` });
+    if (!account.isActive) return res.status(400).json({ status: 'error', message: `${account.nickname} is inactive.` });
+    await Model.updateOne({ _id: row._id }, { $set: { paymentAccountId: account._id } });
+    await audit(req, { action: 'Account Link Corrected (Reconciliation)', entityType: entityType === 'payment' ? 'payment' : 'account_transaction', entityId: row._id, entityName: row.receiptNumber || row.paymentId || row.transactionNumber, actionType: 'correct', protected: true, severity: 'high', before: { paymentAccountId: currentId || null }, after: { paymentAccountId: String(account._id), accountName: account.nickname }, reason });
+    res.json({ status: 'success', message: `Linked to ${account.nickname}. The amount and date were not changed.` });
+  } catch (error) {
+    console.error('Relink account error:', error);
+    res.status(500).json({ status: 'error', message: 'Could not re-link the record' });
+  }
+});
+
+// POST /api/reconciliation/review-note { entityType, entityId, note } — records that a finding was looked at; changes no financial record.
+router.post('/review-note', async (req, res) => {
+  try {
+    const { entityType, entityId } = req.body || {};
+    const note = String(req.body?.note || '').trim();
+    if (!['payment', 'account_transaction'].includes(entityType) || !mongoose.isValidObjectId(entityId)) return res.status(400).json({ status: 'error', message: 'Choose a record' });
+    if (note.length < 5) return res.status(400).json({ status: 'error', code: 'VALIDATION_FAILED', message: 'Write what was checked (at least 5 characters)', errors: [{ path: 'note', msg: 'Write what was checked (at least 5 characters)' }] });
+    const row = await mongoose.model(entityType === 'payment' ? 'Payment' : 'AccountTransaction').findOne({ _id: entityId, ...orgScope(req.user) }).select('_id paymentId transactionNumber').lean();
+    if (!row) return res.status(404).json({ status: 'error', message: 'Record not found' });
+    await audit(req, { action: 'Account Finding Reviewed', entityType, entityId: row._id, entityName: row.paymentId || row.transactionNumber, actionType: 'correct', protected: true, reason: note });
+    res.json({ status: 'success', message: 'Review noted' });
+  } catch (error) {
+    res.status(500).json({ status: 'error', message: 'Could not save the note' });
+  }
+});
+
+// GET /api/reconciliation/audit-trail — account-link corrections and reviews, newest first
+router.get('/audit-trail', requirePermission('Reconciliation: View'), async (req, res) => {
+  const scope = orgScope(req.user);
+  const rows = await require('../models/ActivityLog').find({ ...(scope.dataScope ? { dataScope: scope.dataScope } : { userId: scope.userId }), action: { $in: ['Account Link Corrected (Reconciliation)', 'Account Finding Reviewed'] } }).sort({ createdAt: -1 }).limit(100).select('action entityName performedByName createdAt changes reason').lean();
+  res.json({ status: 'success', data: { entries: rows.map((r) => ({ action: r.action, record: r.entityName, by: r.performedByName, at: r.createdAt, before: r.changes?.before, after: r.changes?.after, reason: r.reason })) } });
 });
 
 module.exports = router;

@@ -1,8 +1,8 @@
 import { useState, useEffect, useRef } from "react";
-import { STAGES } from "@/lib/printWorkflow";
+import { STAGES, crossesProofGate } from "@/lib/printWorkflow";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { MAX_SUGGESTIONS, SuggestionPopover } from "@/components/ui/suggestion-popover";
+import { matchItems, SuggestionPopover } from "@/components/ui/suggestion-popover";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
@@ -25,6 +25,7 @@ import { HSN_PATTERN, draftTotals, jobItemPieces, lineDraftFromJobItem } from ".
 import { localDate } from "@/lib/format";
 import { priceLine } from "@/lib/billing";
 import { paperStock, withPaperLine } from "@/lib/paperStock";
+import { moveFocusOnEnter } from "@/lib/formKeys";
 
 const AREA_UNITS = ['sqft', 'sqm'];
 
@@ -55,6 +56,14 @@ const storedDimension = (value: string, unit: 'ft' | 'in') => {
 };
 
 const money = (n: number) => `₹${n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+/** An area item's total area as shown: sq m, sq ft, or — entered in inches — sq in (with the sq ft it is priced on). */
+function areaText(item: { unit?: string; dimensionUnit?: 'ft' | 'in'; totalSquareFeet?: number }) {
+  const sqft = item.totalSquareFeet || 0;
+  if (item.unit === 'sqm') return `${sqft.toFixed(2)} sq m`;
+  if (item.dimensionUnit === 'in') return `${(Math.round(sqft * 144 * 100) / 100).toLocaleString('en-IN')} sq in (${sqft.toFixed(2)} sq ft)`;
+  return `${sqft.toFixed(2)} sq ft`;
+}
 
 /** What picking the paper did: the rate × sheets line it added, or why it added none. */
 function PaperHint({ paperType, paper, line, hasPaperStock }: {
@@ -258,9 +267,10 @@ export function CreateJobDialog({
       notes: job.notes || "",
       items: (job.items || []).map((it: InvoiceItem, idx: number) => ({
         ...it,
-        dimensionUnit: 'ft' as const,
-        lengthInput: it.length ? String(it.length) : '',
-        widthInput: it.width ? String(it.width) : '',
+        // Inches stay inches when the job is opened again (stored in feet).
+        dimensionUnit: (it.dimensionUnit === 'in' ? 'in' : 'ft') as 'ft' | 'in',
+        lengthInput: it.length ? String(shownDimension(it.length, it.dimensionUnit === 'in' ? 'in' : 'ft')) : '',
+        widthInput: it.width ? String(shownDimension(it.width, it.dimensionUnit === 'in' ? 'in' : 'ft')) : '',
         fromPaper: !!paperName && it.itemName === paperName && (job.items || []).findIndex((x: InvoiceItem) => x.itemName === paperName) === idx
       })),
       designCharge: job.designCharge && job.designCharge.amount > 0 ? job.designCharge : null,
@@ -694,7 +704,8 @@ export function CreateJobDialog({
         // what the form showed.
         items: formData.items.map((item) => ({
           ...priceJobItem(item),
-          dimensionUnit: undefined,
+          // Kept so the ticket, the bill and their PDFs show inches (sq in).
+          dimensionUnit: item.itemType === 'Square Feet' && item.unit === 'sqft' && item.dimensionUnit === 'in' ? 'in' : undefined,
           lengthInput: undefined,
           widthInput: undefined,
           fromPaper: undefined,
@@ -768,18 +779,10 @@ export function CreateJobDialog({
     }
   };
 
-  // The browser only submits on Enter from a text box. Picking a customer from
-  // the search results, or an option from a list, leaves focus on the dialog
-  // itself, so Enter there did nothing. Enter on the dialog now presses Create
-  // Job; fields, buttons and lists keep their own Enter. It clicks the button
-  // rather than submitting the form, so the button's rule still holds: nothing
-  // happens until a customer is set, or while a job is being created.
-  const createJobOnEnter = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (e.key !== "Enter" || e.target !== e.currentTarget || e.defaultPrevented || e.nativeEvent.isComposing) return;
-    if (e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
-    e.preventDefault();
-    submitButtonRef.current?.click();
-  };
+  // Enter never creates or saves the job: in a field it moves to the next
+  // field (lib/formKeys.ts, as on quotations, invoices and payments); only the
+  // Create / Save button submits, and submittingRef stops a second submit.
+
 
   // Enter while adding a customer adds that customer. Left to the browser it
   // would submit the job form, creating the job for the customer chosen before.
@@ -825,7 +828,7 @@ export function CreateJobDialog({
   return (
     <>
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent className="w-[95vw] max-w-[1200px] max-h-[90vh] overflow-y-auto" onKeyDown={createJobOnEnter}>
+        <DialogContent className="w-[95vw] max-w-[1200px] max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="text-lg sm:text-xl">
               {editingJob ? `Edit Job Ticket — ${editingJob.title || ''}` : preselectedCustomer ? `New Job Ticket for ${preselectedCustomer.name}` : 'New Job Ticket'}
@@ -840,7 +843,7 @@ export function CreateJobDialog({
             </DialogDescription>
           </DialogHeader>
 
-          <form onSubmit={handleSubmit} className="space-y-4">
+          <form onSubmit={handleSubmit} onKeyDown={moveFocusOnEnter} className="space-y-4">
             <div className="space-y-2">
               <Label htmlFor="title">Job Title *</Label>
               <Input
@@ -1012,11 +1015,13 @@ export function CreateJobDialog({
                   </SelectTrigger>
                   <SelectContent>
                     {STAGES.map((stage) => (
-                      <SelectItem key={stage.status} value={stage.status}>{stage.label}</SelectItem>
+                      // Proof Approved and later need an approved proof: use "Update Status" on the job, which checks it.
+                      <SelectItem key={stage.status} value={stage.status} disabled={crossesProofGate(editingJob?.status || "inquiry", stage.status) && stage.status !== formData.status}>{stage.label}</SelectItem>
                     ))}
                     <SelectItem value="cancelled">Cancelled</SelectItem>
                   </SelectContent>
                 </Select>
+                <p className="text-xs text-muted-foreground">Proof Approved and later stages need an approved proof. Use Update Status on the job to move it there.</p>
               </div>
             </div>
 
@@ -1075,7 +1080,14 @@ export function CreateJobDialog({
                     value={formData.printSpecs.printSize}
                     onChange={(e) => setPrintSpec("printSize", e.target.value)}
                     placeholder="e.g. A4, 3.5×2 in"
+                    list="job-size-presets"
                   />
+                  {/* Common print sizes; any size can still be typed. */}
+                  <datalist id="job-size-presets">
+                    {["A3 (297 × 420 mm)", "A4 (210 × 297 mm)", "A5 (148 × 210 mm)", "A6 (105 × 148 mm)", "DL (99 × 210 mm)", "Visiting card (3.5 × 2 in)", "Letterhead A4", "12 × 18 in", "13 × 19 in", "18 × 23 in", "20 × 30 in", "23 × 36 in"].map((size) => (
+                      <option key={size} value={size} />
+                    ))}
+                  </datalist>
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="specPaper" className="text-xs">Paper / stock</Label>
@@ -1213,7 +1225,7 @@ export function CreateJobDialog({
                                   onOpenChange={(next) => setShowSuggestions(prev => ({ ...prev, [index]: next }))}
                                   items={(() => {
                                     const query = item.itemName.trim().toLowerCase();
-                                    return (query ? inventoryItems.filter(inv => inv.name.toLowerCase().includes(query)) : inventoryItems).slice(0, MAX_SUGGESTIONS);
+                                    return matchItems(inventoryItems, query, (inv) => inv.name);
                                   })()}
                                   getKey={(invItem) => invItem._id || invItem.id || invItem.name}
                                   onSelect={(invItem) => selectInventoryItem(index, invItem)}
@@ -1250,7 +1262,7 @@ export function CreateJobDialog({
                                 </> : <span className="block py-2 text-center text-muted-foreground">—</span>}
                               </td>
                               <td className="border-b p-2">{isArea ? <Input aria-label={`Item ${index + 1} width in ${dimensionUnit}`} type="number" min="0" step="any" value={item.unit === 'sqft' ? item.widthInput ?? shownDimension(item.width, item.dimensionUnit || 'ft') : item.width || ''} onChange={(e) => item.unit === 'sqft' ? updateDimension(index, 'width', e.target.value, item.dimensionUnit || 'ft') : updateItem(index, 'width', parseFloat(e.target.value) || undefined)} /> : <span className="block py-2 text-center text-muted-foreground">—</span>}</td>
-                              <td className="border-b px-2 py-4 text-right tabular-nums">{isArea ? `${(item.totalSquareFeet || 0).toFixed(2)} ${item.unit === 'sqm' ? 'sq m' : 'sq ft'}` : '—'}</td>
+                              <td className="border-b px-2 py-4 text-right tabular-nums">{isArea ? areaText(item) : '—'}</td>
                               <td className="border-b p-2"><Input aria-label={`Item ${index + 1} quantity`} type="number" min={isArea ? '1' : '0'} step={isArea ? '1' : 'any'} value={item.quantity || ''} onChange={(e) => updateItem(index, 'quantity', isArea ? Math.max(0, Math.floor(Number(e.target.value) || 0)) : parseFloat(e.target.value) || 0)} /></td>
                               <td className="border-b p-2"><Input aria-label={`Item ${index + 1} unit price`} type="number" min="0" step="0.01" value={item.unitPrice} onChange={(e) => updateItem(index, 'unitPrice', parseFloat(e.target.value) || 0)} /></td>
                               <td className="border-b p-2"><Input aria-label={`Item ${index + 1} HSN code`} list="job-hsn-options" inputMode="numeric" placeholder="e.g. 4911" value={item.hsnCode || ''} onChange={(e) => updateItem(index, 'hsnCode', e.target.value.replace(/\D/g, '').slice(0, 8) || undefined)} /></td>
@@ -1274,7 +1286,7 @@ export function CreateJobDialog({
                         onOpenChange={(next) => setShowSuggestions(prev => ({ ...prev, [index]: next }))}
                         items={(() => {
                           const query = item.itemName.trim().toLowerCase();
-                          return (query ? inventoryItems.filter(inv => inv.name.toLowerCase().includes(query)) : inventoryItems).slice(0, MAX_SUGGESTIONS);
+                          return matchItems(inventoryItems, query, (inv) => inv.name);
                         })()}
                         getKey={(invItem) => invItem._id || invItem.id || invItem.name}
                         onSelect={(invItem) => selectInventoryItem(index, invItem)}
@@ -1458,14 +1470,14 @@ export function CreateJobDialog({
                     <div className="space-y-1">
                       <Label className="text-xs">
                         {item.itemType === 'Square Feet'
-                          ? (item.unit === 'sqm' ? 'Area / Amount' : 'Sq Ft / Amount')
+                          ? (item.unit === 'sqm' ? 'Area / Amount' : item.dimensionUnit === 'in' ? 'Sq In / Amount' : 'Sq Ft / Amount')
                           : 'Total'}
                       </Label>
                       <div className="flex flex-col items-start space-y-1">
                         {item.itemType === 'Square Feet' && (
                           <span className="text-xs text-muted-foreground">
                             {item.length && item.width
-                              ? `${item.totalSquareFeet?.toFixed(2)} ${item.unit === 'sqm' ? 'sq m' : 'sq ft'} (${item.unit === 'sqm' ? item.length : shownDimension(item.length, item.dimensionUnit || 'ft')} × ${item.unit === 'sqm' ? item.width : shownDimension(item.width, item.dimensionUnit || 'ft')} ${item.unit === 'sqm' ? 'm' : item.dimensionUnit || 'ft'} × ${item.quantity || 0} ${Number(item.quantity) === 1 ? 'pc' : 'pcs'})`
+                              ? `${areaText(item)} (${item.unit === 'sqm' ? item.length : shownDimension(item.length, item.dimensionUnit || 'ft')} × ${item.unit === 'sqm' ? item.width : shownDimension(item.width, item.dimensionUnit || 'ft')} ${item.unit === 'sqm' ? 'm' : item.dimensionUnit || 'ft'} × ${item.quantity || 0} ${Number(item.quantity) === 1 ? 'pc' : 'pcs'})`
                               : 'Set L & W'}
                           </span>
                         )}

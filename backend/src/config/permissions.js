@@ -15,11 +15,13 @@ const PERMISSION_TREE = [
   { module: 'Dashboard', actions: [] },
 
   { module: 'Customers', actions: ['View', 'Create & Edit', 'Delete', 'Export'] },
-  { module: 'Jobs', actions: ['View', 'Create & Edit', 'Delete', 'Change Status'] },
+  // Billing Hold: mark a job "Not billed / do not invoice" and lift that hold.
+  { module: 'Jobs', actions: ['View', 'Create & Edit', 'Delete', 'Change Status', 'Billing Hold', 'Proof Exemption'] },
   { module: 'Sales Orders', actions: ['View', 'Create & Edit', 'Approve', 'Cancel', 'Delete', 'Apply Discount', 'Override Rate', 'Change Stage'] },
   { module: 'Product Rates', actions: ['View', 'Create & Edit', 'Delete'] },
   { module: 'Quotations', actions: ['View', 'Create & Edit', 'Delete', 'Send Email', 'Change Status', 'Convert to Invoice'] },
-  { module: 'Invoicing', actions: ['View', 'Create & Edit', 'Delete', 'Send Email', 'Record Payment', 'Correct Balance', 'Download PDF', 'Credit & Debit Notes'] },
+  // Approve: the printing team's review of bills (routes/invoiceApprovals.js).
+  { module: 'Invoicing', actions: ['View', 'Create & Edit', 'Delete', 'Send Email', 'Record Payment', 'Correct Balance', 'Download PDF', 'Credit & Debit Notes', 'Approve'] },
   { module: 'Invoicing (View No GST)', actions: [] },
 
   { module: 'Calendar', actions: ['View', 'Create & Edit', 'Delete'] },
@@ -37,7 +39,7 @@ const PERMISSION_TREE = [
   { module: 'Attendance', actions: ['View', 'Mark Attendance'] },
   { module: 'Payroll', actions: ['View', 'Process Payroll', 'Export'] },
 
-  { module: 'Delivery', actions: ['View', 'Create & Edit', 'Update Status'] },
+  { module: 'Delivery', actions: ['View', 'Create & Edit', 'Update Status', 'Release Unpaid'] },
   { module: 'Emergency Orders', actions: ['View', 'Create & Edit'] },
   { module: 'Cost & Profit', actions: ['View', 'Export'] },
 

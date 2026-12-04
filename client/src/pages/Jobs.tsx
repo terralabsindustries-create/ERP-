@@ -25,6 +25,11 @@ import {
   UserPlus,
   Eye,
   Truck,
+  Printer,
+  Download,
+  MessageSquareText,
+  BellRing,
+  Ban,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -46,6 +51,7 @@ import {
 import { CreateJobDialog } from "@/components/jobs/CreateJobDialog";
 import { CreateTaskDialog } from "@/components/staff/CreateTaskDialog";
 import { UpdateStatusDialog } from "@/components/jobs/UpdateStatusDialog";
+import { JobBillingHoldDialog, JobRemarksDialog, NotifyCustomerDialog, useJobTicketPdf, type JobLike } from "@/components/jobs/JobTicketActions";
 import { AdvancedCreateInvoiceDialog } from "@/components/invoices/AdvancedCreateInvoiceDialog";
 import { EditInvoiceDialog } from "@/components/invoices/EditInvoiceDialog";
 import { ViewInvoiceDialog } from "@/components/invoices/ViewInvoiceDialog";
@@ -120,6 +126,11 @@ export default function Jobs() {
   const canChangeStatus = hasPermission("Jobs: Change Status");
   const canAssign = hasPermission("Staff & Tasks: Assign Tasks");
   const canDeleteJob = hasPermission("Jobs: Delete");
+  const canHoldBilling = hasPermission("Jobs: Billing Hold");
+  const jobTicketPdf = useJobTicketPdf();
+  const [holdJob, setHoldJob] = useState<JobLike | null>(null);
+  const [remarksJob, setRemarksJob] = useState<JobLike | null>(null);
+  const [notifyJob, setNotifyJob] = useState<JobLike | null>(null);
 
 
   useEffect(() => {
@@ -543,10 +554,14 @@ export default function Jobs() {
                                 {formatCurrency(estimateOf(job))} <span className="text-xs">est.</span>
                               </span>
                             )}
-                            <span className="text-destructive-strong">Not billed</span>
+                            {job.billingHold?.active ? (
+                              <span className="text-xs font-semibold text-warning-strong" title={job.billingHold.reason || undefined}>Not billed – do not invoice</span>
+                            ) : (
+                              <span className="text-destructive-strong">Not billed</span>
+                            )}
                             <DeliveryPill job={job} />
                             {/* The job ticket's items, notes and HSN codes come across to the invoice. */}
-                            {canInvoice && job.status !== "cancelled" && (
+                            {canInvoice && job.status !== "cancelled" && !job.billingHold?.active && (
                               <Button
                                 variant="outline"
                                 size="xs"
@@ -561,7 +576,8 @@ export default function Jobs() {
                         )}
                       </td>
                       <td className="px-4 py-3">
-                        {(canInvoice || canViewInvoice || canQuote || canCreateJob || canChangeStatus || canAssign || canDeleteJob) && (
+                        {(
+
                         <DropdownMenu>
                           <DropdownMenuTrigger asChild>
                             <Button variant="ghost" size="icon" className="h-8 w-8">
@@ -573,6 +589,34 @@ export default function Jobs() {
                               <DropdownMenuItem onClick={() => handleEditJob(job)}>
                                 <Edit className="h-4 w-4" />
                                 Edit job
+                              </DropdownMenuItem>
+                            )}
+                            <DropdownMenuItem onClick={() => jobTicketPdf.print(job)}>
+                              <Printer className="h-4 w-4" />
+                              Print job ticket
+                            </DropdownMenuItem>
+                            <DropdownMenuItem onClick={() => jobTicketPdf.download(job)}>
+                              <Download className="h-4 w-4" />
+                              Download job ticket
+                            </DropdownMenuItem>
+                            <DropdownMenuItem onClick={() => jobTicketPdf.print(job, false)}>
+                              <Printer className="h-4 w-4" />
+                              Print for shop floor (no prices)
+                            </DropdownMenuItem>
+                            <DropdownMenuItem onClick={() => setRemarksJob(job)}>
+                              <MessageSquareText className="h-4 w-4" />
+                              Remarks & doubts
+                            </DropdownMenuItem>
+                            {canChangeStatus && ["completed", "delivered"].includes(job.status) && (
+                              <DropdownMenuItem onClick={() => setNotifyJob(job)}>
+                                <BellRing className="h-4 w-4" />
+                                Tell customer it&apos;s ready
+                              </DropdownMenuItem>
+                            )}
+                            {canHoldBilling && job.status !== "cancelled" && (
+                              <DropdownMenuItem onClick={() => setHoldJob(job)}>
+                                <Ban className="h-4 w-4" />
+                                {job.billingHold?.active ? "Allow invoicing again" : "Mark not billed (do not invoice)"}
                               </DropdownMenuItem>
                             )}
                             {canQuote && job.status !== "cancelled" && (
@@ -605,7 +649,7 @@ export default function Jobs() {
                                 )}
                               </>
                             )}
-                            {canInvoice && !isBilled(job) && job.status !== "cancelled" && (
+                            {canInvoice && !isBilled(job) && job.status !== "cancelled" && !job.billingHold?.active && (
                               <DropdownMenuItem onClick={() => handleGenerateInvoice(job)}>
                                 <FileText className="h-4 w-4" />
                                 Create invoice
@@ -676,6 +720,10 @@ export default function Jobs() {
           />
         );
       })()}
+
+      <JobBillingHoldDialog job={holdJob} onOpenChange={(o) => !o && setHoldJob(null)} onChanged={fetchJobs} />
+      <JobRemarksDialog job={remarksJob} onOpenChange={(o) => !o && setRemarksJob(null)} />
+      <NotifyCustomerDialog job={notifyJob} onOpenChange={(o) => !o && setNotifyJob(null)} />
 
       <UpdateStatusDialog
         open={updateStatusDialog.open}

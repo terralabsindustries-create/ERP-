@@ -4,6 +4,8 @@ const { validate } = require('../middleware/validate');
 const { protect } = require('../middleware/auth');
 const PaymentReminder = require('../models/PaymentReminder');
 const Invoice = require('../models/Invoice');
+const approvalRules = require('../utils/invoiceApproval');
+const { RELEASED } = approvalRules;
 const Customer = require('../models/Customer');
 const Settings = require('../models/Settings');
 const { settingsOwnerId, businessSettings } = require('../utils/businessSettings');
@@ -222,7 +224,9 @@ router.get('/overdue-invoices', protect, async (req, res) => {
       paymentStatus: { $in: ['pending', 'partial', 'overdue'] },
       dueDate: { $lt: now },
       status: { $nin: ['cancelled', 'refunded'] },
-      balanceAmount: { $gt: 0 }
+      balanceAmount: { $gt: 0 },
+      // No reminders for bills the printing team has not approved.
+      ...RELEASED
     })
     .populate('customerId', 'name phone email whatsappConsent')
     .sort({ dueDate: 1 });
@@ -361,6 +365,8 @@ router.post('/send/:invoiceId', protect, [
       return res.status(404).json({ status: 'error', message: 'Invoice not found' });
     }
 
+    if (!approvalRules.isApproved(invoice)) return res.status(409).json(approvalRules.notApproved(invoice, 'sent a payment reminder'));
+
     // Check if balance exists
     if (invoice.balanceAmount <= 0) {
       return res.status(400).json({ status: 'error', message: 'Invoice is already fully paid' });
@@ -452,7 +458,9 @@ router.post('/send-bulk', protect, async (req, res) => {
       paymentStatus: { $in: ['pending', 'partial', 'overdue'] },
       dueDate: { $lt: now },
       status: { $nin: ['cancelled', 'refunded'] },
-      balanceAmount: { $gt: 0 }
+      balanceAmount: { $gt: 0 },
+      // No reminders for bills the printing team has not approved.
+      ...RELEASED
     }).populate('customerId', 'name phone email whatsappConsent');
 
     const results = { sent: 0, failed: 0, skipped: 0, details: [] };

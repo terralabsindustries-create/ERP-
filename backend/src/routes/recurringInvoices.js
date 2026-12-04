@@ -35,6 +35,12 @@ router.get('/', async (req, res) => {
   } catch (error) { fail(res, error, 'list'); }
 });
 
+router.get('/item-suggestions', async (req, res) => {
+  try {
+    res.json({ status: 'success', data: { items: await svc.itemSuggestions(req.user, { q: req.query.q, customerId: req.query.customerId }) } });
+  } catch (error) { fail(res, error, 'search items for'); }
+});
+
 router.get('/:id', async (req, res) => {
   try {
     const t = await own(req);

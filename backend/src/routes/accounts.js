@@ -156,6 +156,25 @@ async function linkPaymentAccounts(user, body, existing = null) {
   }
   return null;
 }
+/**
+ * Money going out of a payment account (an expense, or the source of a
+ * transfer) may not take it below its floor (utils/overdraft.js): cash and
+ * wallets never go negative, a bank account only with overdraft enabled and
+ * within its limit. Returns a message, or null.
+ */
+async function overdraftCheck(user, body, existing = null) {
+  const outflow = body.transactionType === 'expense' || body.transactionType === 'transfer';
+  if (!outflow || !body.paymentAccountId || (body.status && body.status !== 'completed')) return null;
+  const account = await PaymentAccount.findOne({ _id: body.paymentAccountId, ...paymentAccountScope(user) }).lean();
+  if (!account) return null;
+  const { overdraftProblem, round2 } = require('../utils/overdraft');
+  const far = new Date(8.64e15);
+  const rows = await AccountTransaction.paymentAccountActivity(await accountScope(user), far, far);
+  let balance = round2(rows.find((r) => String(r._id) === String(account._id))?.before || 0);
+  // Editing an entry that already took money out of this account: give that back first.
+  if (existing && existing.status === 'completed' && String(existing.paymentAccountId) === String(account._id) && ['expense', 'transfer'].includes(existing.transactionType)) balance = round2(balance + existing.amount);
+  return overdraftProblem(account, round2(balance - Number(body.amount)));
+}
 const accountReferences = async (user) => [
   { path: 'customerId', select: 'name email phone', match: orgScope(user) },
   { path: 'vendorId', select: 'name email phone', match: await orgUserFilter(user) },
@@ -371,6 +390,8 @@ router.post('/transactions', protect, requirePermission('Accounts: Create & Edit
     const linkProblem = await linkPaymentAccounts(req.user, req.body);
     if (linkProblem) return res.status(400).json({ status: 'error', message: linkProblem });
     if (validationFailure(req, res)) return;
+    const overdraft = await overdraftCheck(req.user, req.body);
+    if (overdraft) return res.status(409).json({ status: 'error', code: 'INSUFFICIENT_BALANCE', message: overdraft });
 
     const invalidRelated = await validRelatedRecords(req.user, req.body);
     if (invalidRelated) return res.status(400).json({ status: 'error', message: `${invalidRelated} must belong to this business` });
@@ -458,10 +479,12 @@ router.post('/transactions', protect, requirePermission('Accounts: Create & Edit
 router.put('/transactions/:id', protect, requirePermission('Accounts: Create & Edit'), transactionValidation, async (req, res) => {
   try {
     const scope = await accountScope(req.user);
-    const existing = await AccountTransaction.findOne({ _id: req.params.id, ...scope }).select('reconciled transferInReconciled sourcePaymentId sourceRefundPaymentId sourcePayrollId transactionNumber paymentAccountId transferDetails');
+    const existing = await AccountTransaction.findOne({ _id: req.params.id, ...scope }).select('reconciled transferInReconciled sourcePaymentId sourceRefundPaymentId sourcePayrollId transactionNumber paymentAccountId transferDetails status transactionType amount');
     const linkProblem = await linkPaymentAccounts(req.user, req.body, existing);
     if (linkProblem) return res.status(400).json({ status: 'error', message: linkProblem });
     if (validationFailure(req, res)) return;
+    const overdraft = await overdraftCheck(req.user, req.body, existing);
+    if (overdraft) return res.status(409).json({ status: 'error', code: 'INSUFFICIENT_BALANCE', message: overdraft });
     const invalidRelated = await validRelatedRecords(req.user, req.body);
     if (invalidRelated) return res.status(400).json({ status: 'error', message: `${invalidRelated} must belong to this business` });
     if (existing?.sourcePaymentId || existing?.sourceRefundPaymentId) return res.status(409).json({ status: 'error', message: 'This entry belongs to a customer payment. Change it in Payments.' });

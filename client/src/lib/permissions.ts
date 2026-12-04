@@ -17,11 +17,11 @@ export const PERMISSION_TREE: PermissionGroup[] = [
   { module: "Dashboard", actions: [] },
 
   { module: "Customers", actions: ["View", "Create & Edit", "Delete", "Export"] },
-  { module: "Jobs", actions: ["View", "Create & Edit", "Delete", "Change Status"] },
+  { module: "Jobs", actions: ["View", "Create & Edit", "Delete", "Change Status", "Billing Hold"] },
   { module: "Sales Orders", actions: ["View", "Create & Edit", "Approve", "Cancel", "Delete", "Apply Discount", "Override Rate", "Change Stage"] },
   { module: "Product Rates", actions: ["View", "Create & Edit", "Delete"] },
   { module: "Quotations", actions: ["View", "Create & Edit", "Delete", "Send Email", "Change Status", "Convert to Invoice"] },
-  { module: "Invoicing", actions: ["View", "Create & Edit", "Delete", "Send Email", "Record Payment", "Correct Balance", "Download PDF", "Credit & Debit Notes"] },
+  { module: "Invoicing", actions: ["View", "Create & Edit", "Delete", "Send Email", "Record Payment", "Correct Balance", "Download PDF", "Credit & Debit Notes", "Approve"] },
   { module: "Invoicing (View No GST)", actions: [] },
 
   { module: "Calendar", actions: ["View", "Create & Edit", "Delete"] },

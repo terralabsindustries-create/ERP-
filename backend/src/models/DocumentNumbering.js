@@ -22,6 +22,12 @@ const numberingSchema = new mongoose.Schema({
     reset: { type: String, enum: ['monthly', 'financial_year'], default: 'monthly' },
     padding: { type: Number, default: 4, min: 3, max: 6 }
   },
+  // Customer receipts for payments: RCT-2627-0001 (see utils/receiptNumber.js).
+  receipt: {
+    prefix: { type: String, default: 'RCT-', trim: true, maxlength: 8 },
+    reset: { type: String, enum: ['monthly', 'financial_year'], default: 'financial_year' },
+    padding: { type: Number, default: 4, min: 3, max: 6 }
+  },
   stockItemPrefix: { type: String, default: 'STK-', trim: true, maxlength: 8 },
   updatedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' }
 }, { timestamps: true });

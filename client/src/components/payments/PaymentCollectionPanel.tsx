@@ -51,6 +51,16 @@ export function PaymentCollectionPanel({ variant = "report", onPeriodChange }: {
   useEffect(() => {
     load();
   }, [load]);
+  // Left open past midnight (India time), the dashboard moves on to the new day.
+  useEffect(() => {
+    if (variant !== "dashboard") return;
+    const t = window.setInterval(() => {
+      const today = istToday();
+      setFrom((f) => (f !== today ? today : f));
+      setTo((x) => (x !== today ? today : x));
+    }, 60_000);
+    return () => window.clearInterval(t);
+  }, [variant]);
   useEffect(() => {
     onPeriodChange?.({ from, to: variant === "dashboard" ? from : to, accountId });
   }, [from, to, accountId, variant, onPeriodChange]);
@@ -61,12 +71,20 @@ export function PaymentCollectionPanel({ variant = "report", onPeriodChange }: {
 
   const filters = (
     <div className="flex flex-wrap items-end gap-2">
-      <div className="space-y-1">
-        <Label htmlFor={`${variant}-from`} className="text-xs text-muted-foreground">
-          {variant === "dashboard" ? "Day" : "From"}
-        </Label>
-        <Input id={`${variant}-from`} type="date" value={from} max={istToday()} onChange={(e) => e.target.value && setFrom(e.target.value)} className="h-8 w-[150px]" />
-      </div>
+      {/* The dashboard shows today (India calendar) only; earlier days are on
+          the collection report (Accounts, /payment-collections). */}
+      {variant === "dashboard" ? (
+        <p className="pb-1.5 text-sm text-muted-foreground">
+          Today, <span className="font-medium text-foreground">{fmtIstDay(from)}</span> (India time)
+        </p>
+      ) : (
+        <div className="space-y-1">
+          <Label htmlFor={`${variant}-from`} className="text-xs text-muted-foreground">
+            From
+          </Label>
+          <Input id={`${variant}-from`} type="date" value={from} max={istToday()} onChange={(e) => e.target.value && setFrom(e.target.value)} className="h-8 w-[150px]" />
+        </div>
+      )}
       {variant === "report" && (
         <div className="space-y-1">
           <Label htmlFor="report-to" className="text-xs text-muted-foreground">
@@ -83,9 +101,9 @@ export function PaymentCollectionPanel({ variant = "report", onPeriodChange }: {
   );
 
   const metrics = [
-    { label: "Cash", value: compact(data?.byKind.cash.received || 0), hint: `Balance ${compact(data?.byKind.cash.currentBalance || 0)}` },
-    { label: "Paytm / UPI wallets", value: compact(data?.byKind.wallet.received || 0), hint: `Balance ${compact(data?.byKind.wallet.currentBalance || 0)}` },
-    { label: "Bank accounts", value: compact(data?.byKind.bank.received || 0), hint: `Balance ${compact(data?.byKind.bank.currentBalance || 0)}` },
+    { label: "Cash", value: compact(data?.byKind.cash.received || 0), hint: variant === "report" ? `Balance ${compact(data?.byKind.cash.currentBalance || 0)}` : undefined },
+    { label: "Paytm / UPI wallets", value: compact(data?.byKind.wallet.received || 0), hint: variant === "report" ? `Balance ${compact(data?.byKind.wallet.currentBalance || 0)}` : undefined },
+    { label: "Bank accounts", value: compact(data?.byKind.bank.received || 0), hint: variant === "report" ? `Balance ${compact(data?.byKind.bank.currentBalance || 0)}` : undefined },
     { label: `Collected ${period}`, value: compact(t?.collected || 0), hint: data?.unassigned.received ? `${money(data.unassigned.received)} not in an account` : `${data?.accounts.reduce((n, a) => n + a.receivedCount, 0) || 0} payments` }
   ];
 
@@ -164,4 +182,9 @@ export function PaymentCollectionPanel({ variant = "report", onPeriodChange }: {
       )}
     </div>
   );
+}
+
+/** "28 Nov 2026" for a YYYY-MM-DD India-calendar day. */
+function fmtIstDay(day: string) {
+  return new Date(`${day}T00:00:00Z`).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 }

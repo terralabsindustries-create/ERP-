@@ -22,7 +22,10 @@ const invoiceItemSchema = new mongoose.Schema({
   unit: { type: String, default: 'pieces' },
   totalSquareFeet: { type: Number, default: 0 },
   length: { type: Number, default: 0 },
-  width: { type: Number, default: 0 }
+  width: { type: Number, default: 0 },
+  // Length and width are stored in feet; "in" keeps that they were entered in
+  // inches, so the form, ticket and bill show inches (and sq in).
+  dimensionUnit: { type: String, enum: ['ft', 'in'] }
 });
 
 // Design charge schema
@@ -151,7 +154,16 @@ const jobSchema = new mongoose.Schema({
     quantity: { type: Number, default: 1 },
     binding: { type: String },
     lamination: { type: String },
-    bindingType: { type: String }
+    bindingType: { type: String },
+    gsm: { type: Number, min: 0 },
+    printMethod: { type: String },
+    finishing: { type: String },
+    imposition: { type: String },
+    artworkRef: { type: String },
+    productionNotes: { type: String },
+    additionalProcesses: { type: String },
+    // Every line of a multi-line order, kept apart (lines are never merged).
+    lines: { type: [mongoose.Schema.Types.Mixed], default: undefined }
   },
 
   // ---- Sales order (routes/salesOrders.js). A sales order IS a job ticket:
@@ -176,6 +188,13 @@ const jobSchema = new mongoose.Schema({
   orderLines: { type: [mongoose.Schema.Types.Mixed], default: undefined },
   otherCharges: { type: [mongoose.Schema.Types.Mixed], default: undefined },
   orderTotals: { type: mongoose.Schema.Types.Mixed },
+  // GST type decided when the order was priced (utils/gstPlace.js); the invoice takes it as is.
+  // Kept in step with the deliveries by services/deliverySync.js.
+  deliveredQuantity: { type: Number, min: 0 },
+  deliveryState: { type: String, enum: ['none', 'partial', 'complete'] },
+  proofExemption: { active: Boolean, reason: String, by: { type: mongoose.Schema.Types.ObjectId, ref: 'User' }, byName: String, at: Date },
+  isInterState: { type: Boolean },
+  placeOfSupply: { type: String },
   approval: {
     status: { type: String, enum: ['pending', 'approved', 'cancelled'] },
     by: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
@@ -186,6 +205,42 @@ const jobSchema = new mongoose.Schema({
   production: { type: mongoose.Schema.Types.Mixed },
   salesInvoiceId: { type: mongoose.Schema.Types.ObjectId, ref: 'Invoice' },
   salesInvoiceClaimAt: { type: Date },
+  /*
+    "Not billed / do not invoice" (utils/jobBillingHold.js). While active, no
+    invoice can be raised for or linked to the job. Set and lifted only with
+    "Jobs: Billing Hold"; who, when and why are kept (and in the activity log).
+  */
+  billingHold: {
+    active: { type: Boolean, default: undefined },
+    reason: { type: String, trim: true, maxlength: 300 },
+    setBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+    setByName: String,
+    setAt: Date,
+    clearedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+    clearedByName: String,
+    clearedAt: Date
+  },
+  // "Your job is ready" WhatsApp messages (POST /api/jobs/:id/notify-ready).
+  // Meta accepts a free-text message and reports later, by webhook, whether it
+  // was delivered: outside the 24-hour customer-service window it fails with
+  // 131047. routes/whatsapp.js applies those updates here, so the job shows
+  // what really happened instead of "sent". Only the last 10 are kept.
+  readyNotices: {
+    type: [{
+      _id: false,
+      channel: { type: String, enum: ['whatsapp'], default: 'whatsapp' },
+      via: { type: String, enum: ['template', 'text'] },
+      template: String,
+      messageId: String,
+      status: { type: String, enum: ['accepted', 'sent', 'delivered', 'read', 'failed'] },
+      failureCode: String,
+      failureReason: String,
+      at: Date,
+      updatedAt: Date,
+      byName: String
+    }],
+    default: undefined
+  },
   // Flow tracking
   flowStage: {
     type: String,
@@ -246,6 +301,7 @@ const jobSchema = new mongoose.Schema({
 jobSchema.index({ title: 'text', description: 'text' });
 jobSchema.index({ status: 1, priority: 1 });
 jobSchema.index({ customerId: 1 });
+jobSchema.index({ 'readyNotices.messageId': 1 }, { sparse: true });
 jobSchema.index({ userId: 1 });
 // dataScope alone is indexed on the field itself (index: true).
 jobSchema.index({ dataScope: 1, status: 1 });

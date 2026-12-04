@@ -12,6 +12,8 @@ import { METHOD_LABELS, newIdempotencyKey, type PaymentMethod } from "./paymentM
 import { localDate } from "@/lib/format";
 import { PaymentAccountSelect, paymentAccountProblem, usePaymentAccounts } from "./PaymentAccountSelect";
 import { CustomerSearch, customerIdOf, type CustomerOption } from "@/components/customers/CustomerSearch";
+import { moveFocusOnEnter } from "@/lib/formKeys";
+import { DocumentSavedDialog } from "@/components/documents/DocumentSavedDialog";
 
 interface CreatePaymentDialogProps {
   open: boolean;
@@ -50,6 +52,8 @@ export function CreatePaymentDialog({ open, onOpenChange, onPaymentCreated }: Cr
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { toast } = useToast();
+  // The payment just recorded: its receipt can be printed or downloaded at once.
+  const [receipt, setReceipt] = useState<{ _id: string; paymentId: string; receiptNumber?: string; amount: number; invoiceNumber?: string } | null>(null);
   // The key of the last submission: sent again only with the same payment, so
   // a retry after a dropped connection cannot record it twice.
   const attempt = useRef<{ signature: string; key: string } | null>(null);
@@ -107,13 +111,11 @@ export function CreatePaymentDialog({ open, onOpenChange, onPaymentCreated }: Cr
 
     setSaving(true);
     try {
-      await apiClient.createPayment({ ...payload, idempotencyKey: attempt.current.key });
-      toast({
-        title: "Payment recorded",
-        description: selectedInvoice ? `${formatINR(amount)} recorded against ${selectedInvoice.invoiceNumber}.` : `${formatINR(amount)} recorded.`
-      });
+      const created = (await apiClient.createPayment({ ...payload, idempotencyKey: attempt.current.key })) as { payment?: { _id: string; paymentId: string; receiptNumber?: string; amount: number } } | undefined;
       onPaymentCreated?.();
       onOpenChange(false);
+      if (created?.payment?._id) setReceipt({ ...created.payment, invoiceNumber: selectedInvoice?.invoiceNumber });
+      else toast({ title: "Payment recorded", description: selectedInvoice ? `${formatINR(amount)} recorded against ${selectedInvoice.invoiceNumber}.` : `${formatINR(amount)} recorded.` });
     } catch (err) {
       setError(err instanceof Error ? err.message : "The payment could not be recorded.");
     } finally {
@@ -122,6 +124,22 @@ export function CreatePaymentDialog({ open, onOpenChange, onPaymentCreated }: Cr
   };
 
   return (
+    <>
+    {receipt && (
+      <DocumentSavedDialog
+        open
+        onOpenChange={(o) => { if (!o) setReceipt(null); }}
+        title="Payment recorded"
+        details={[
+          { label: "Receipt no.", value: receipt.receiptNumber || receipt.paymentId, mono: true },
+          ...(receipt.invoiceNumber ? [{ label: "Invoice", value: receipt.invoiceNumber, mono: true }] : []),
+          { label: "Amount received", value: formatINR(receipt.amount), strong: true }
+        ]}
+        documentKey={receipt._id}
+        documentName={`Receipt ${receipt.receiptNumber || receipt.paymentId}`}
+        loadPdf={(signal) => apiClient.getPaymentReceiptPdfFile(receipt._id, receipt.receiptNumber || receipt.paymentId, signal)}
+      />
+    )}
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-[480px]">
         <DialogHeader>
@@ -129,7 +147,7 @@ export function CreatePaymentDialog({ open, onOpenChange, onPaymentCreated }: Cr
           <DialogDescription>Money received from a customer. Recording it against an invoice reduces that invoice's balance.</DialogDescription>
         </DialogHeader>
 
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form onSubmit={handleSubmit} onKeyDown={moveFocusOnEnter} className="space-y-4">
           <div className="space-y-1.5">
             <Label htmlFor="pay-customer">Customer</Label>
             <CustomerSearch
@@ -245,5 +263,6 @@ export function CreatePaymentDialog({ open, onOpenChange, onPaymentCreated }: Cr
         </form>
       </DialogContent>
     </Dialog>
+    </>
   );
 }

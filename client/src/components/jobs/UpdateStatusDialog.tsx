@@ -4,7 +4,8 @@ import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
-import { STAGES } from "@/lib/printWorkflow";
+import { STAGES, crossesProofGate } from "@/lib/printWorkflow";
+import { ProofGatePanel, type ProofGateState } from "@/components/jobs/ProofGatePanel";
 import { useToast } from "@/hooks/use-toast";
 import apiClient from "@/lib/apiClient";
 
@@ -30,6 +31,11 @@ export function UpdateStatusDialog({
   const [newStatus, setNewStatus] = useState(currentStatus);
   const [notes, setNotes] = useState("");
   const [loading, setLoading] = useState(false);
+  // Marking the work complete can tell the customer at once (WhatsApp / email).
+  const [notify, setNotify] = useState<{ whatsapp: boolean; email: boolean }>({ whatsapp: false, email: false });
+  const [gate, setGate] = useState<ProofGateState>({ ready: false });
+  const gated = crossesProofGate(currentStatus, newStatus);
+  const completing = newStatus === "completed" && currentStatus !== "completed";
 
   console.log('🔄 UpdateStatusDialog props:', { jobId, currentStatus, open });
 
@@ -52,21 +58,38 @@ export function UpdateStatusDialog({
     try {
       setLoading(true);
 
-      const response = await apiClient.updateJobStatus(jobId, newStatus, notes);
+      const response = await apiClient.updateJobStatus(jobId, newStatus, notes, gate.exemption);
       console.log('💼 Job status updated:', response);
 
       toast({
         title: "Status Updated",
         description: `Job status has been updated to ${newStatus}`,
       });
+      const channels = completing ? ([...(notify.whatsapp ? ["whatsapp"] : []), ...(notify.email ? ["email"] : [])] as ("whatsapp" | "email")[]) : [];
+      if (channels.length) {
+        // Each channel's real result: nothing is claimed as sent unless the provider accepted it.
+        const label: Record<string, string> = { sent: "sent", not_configured: "not set up — nothing sent", no_contact: "no contact details — nothing sent", failed: "failed — nothing sent" };
+        try {
+          const res = await apiClient.notifyJobReady(jobId, channels);
+          toast({ title: "Customer told", description: Object.entries(res.results).map(([c, r]) => `${c === "whatsapp" ? "WhatsApp" : "Email"}: ${label[r.status] || r.status}`).join(" · ") });
+        } catch (e) {
+          const results = (e as { details?: { results?: Record<string, { status: string; message?: string }> } }).details?.results;
+          toast({
+            title: "The customer was not notified",
+            description: results ? Object.entries(results).map(([c, r]) => `${c === "whatsapp" ? "WhatsApp" : "Email"}: ${label[r.status] || r.status}${r.message ? ` (${r.message})` : ""}`).join(" · ") : e instanceof Error ? e.message : undefined,
+            variant: "destructive"
+          });
+        }
+      }
+      setNotify({ whatsapp: false, email: false });
       
       onOpenChange(false);
       onStatusUpdated?.();
     } catch (error) {
       console.error('Error updating job status:', error);
       toast({
-        title: "Error",
-        description: "Failed to update job status",
+        title: (error as { code?: string } | null)?.code === "PROOF_APPROVAL_REQUIRED" ? "Proof approval required" : "Error",
+        description: error instanceof Error && error.message ? error.message : "Failed to update job status",
         variant: "destructive",
       });
     } finally {
@@ -98,6 +121,8 @@ export function UpdateStatusDialog({
             </Select>
           </div>
 
+          {gated && <ProofGatePanel jobId={jobId} onChange={setGate} />}
+
           <div>
             <Label htmlFor="notes">Notes (Optional)</Label>
             <Textarea
@@ -109,13 +134,24 @@ export function UpdateStatusDialog({
             />
           </div>
 
+          {completing && (
+            <div className="space-y-1.5 rounded-md border p-3">
+              <p className="text-sm font-medium">Tell the customer it&apos;s ready</p>
+              <div className="flex gap-6 text-sm">
+                <label className="flex items-center gap-2"><input type="checkbox" className="h-4 w-4 accent-primary" checked={notify.whatsapp} onChange={(e) => setNotify((n) => ({ ...n, whatsapp: e.target.checked }))} /> WhatsApp</label>
+                <label className="flex items-center gap-2"><input type="checkbox" className="h-4 w-4 accent-primary" checked={notify.email} onChange={(e) => setNotify((n) => ({ ...n, email: e.target.checked }))} /> Email</label>
+              </div>
+              <p className="text-xs text-muted-foreground">Uses your WhatsApp Business and email set-up; you&apos;ll see whether each was actually sent.</p>
+            </div>
+          )}
+
           <div className="flex justify-end gap-2">
             <Button variant="outline" onClick={() => onOpenChange(false)}>
               Cancel
             </Button>
             <Button 
               onClick={handleSubmit} 
-              disabled={loading || !newStatus}
+              disabled={loading || !newStatus || (gated && !gate.ready)}
             >
               {loading ? "Updating..." : "Update Status"}
             </Button>

@@ -17,7 +17,9 @@ const notificationSchema = new mongoose.Schema({
   },
   type: {
     type: String,
-    enum: ['task_assigned', 'task_reassigned', 'task_status', 'task_comment', 'job_assigned'],
+    // invoice_review: the printing team approved, rejected or reopened a bill;
+    // remark: a remark, doubt or edit request on a job or bill (routes/remarks.js).
+    enum: ['task_assigned', 'task_reassigned', 'task_status', 'task_comment', 'job_assigned', 'invoice_review', 'remark'],
     required: true
   },
   title: {
@@ -36,7 +38,7 @@ const notificationSchema = new mongoose.Schema({
   },
   entityType: {
     type: String,
-    enum: ['task', 'job']
+    enum: ['task', 'job', 'invoice']
   },
   entityId: {
     type: mongoose.Schema.Types.ObjectId

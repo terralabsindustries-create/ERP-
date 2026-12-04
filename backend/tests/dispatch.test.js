@@ -11,7 +11,8 @@ const { createOrg, auth } = require('./helpers/fixtures');
 const make = require('./helpers/factories');
 
 const DAY = 864e5;
-const dateStr = (offsetDays = 0) => new Date(Date.now() + offsetDays * DAY).toISOString().slice(0, 10);
+// The business calendar is India's (UTC+05:30), the same day the server uses for "overdue".
+const dateStr = (offsetDays = 0) => new Date(Date.now() + 330 * 60000 + offsetDays * DAY).toISOString().slice(0, 10);
 const TODAY = dateStr(0);
 
 let a;
@@ -299,5 +300,109 @@ describe('another business', () => {
     const saved = await Delivery.findById(d._id);
     expect(saved.status).toBe('scheduled');
     expect(saved.deliveryAddress.city).toBe('Kochi');
+  });
+});
+
+describe('job status follows deliveries; payment controls', () => {
+  const Job = require('../src/models/Job');
+  const Invoice = require('../src/models/Invoice');
+  const Delivery = require('../src/models/Delivery');
+  const mk = async (extra = {}) => {
+    const j = await make.job(a.admin, cust, { title: `Sync ${Math.random()}`, status: 'completed', printSpecs: { quantity: 1000 }, ...extra });
+    return j;
+  };
+  const sched = (j, extra = {}) => as(a.tokens.admin).post('/api/deliveries', payload({ jobId: String(j._id), paymentMethod: 'Prepaid', codAmount: 0, ...extra }));
+  const setStatus = (d, body) => as(a.tokens.admin).put(`/api/deliveries/${d._id}/status`, body);
+
+  test('partial then complete delivery; repeating a confirmation changes nothing', async () => {
+    const j = await mk();
+    const d1 = (await sched(j)).body.data.delivery;
+    const d2 = (await sched(j)).body.data.delivery;
+    expect((await setStatus(d1, { status: 'delivered', receivedBy: 'Anil', deliveredQuantity: 400 })).status).toBe(200);
+    let jj = await Job.findById(j._id).lean();
+    expect(jj).toMatchObject({ status: 'completed', deliveryState: 'partial', deliveredQuantity: 400 });
+    // The same confirmation again is a harmless replay.
+    const again = await setStatus(d1, { status: 'delivered', receivedBy: 'Anil', deliveredQuantity: 400 });
+    expect(again.status).toBe(200);
+    expect(again.body.replayed).toBe(true);
+    expect((await Job.findById(j._id).lean()).deliveredQuantity).toBe(400);
+    // More than what is left is refused.
+    expect((await setStatus(d2, { status: 'delivered', receivedBy: 'Anil', deliveredQuantity: 700 })).status).toBe(409);
+    expect((await setStatus(d2, { status: 'delivered', receivedBy: 'Anil', deliveredQuantity: 600 })).status).toBe(200);
+    jj = await Job.findById(j._id).lean();
+    expect(jj).toMatchObject({ status: 'delivered', deliveryState: 'complete', deliveredQuantity: 1000 });
+  });
+
+  test('a delivery with no quantity completes the whole order and the job leaves Ready to Dispatch', async () => {
+    const j = await mk();
+    const d = (await sched(j)).body.data.delivery;
+    expect((await setStatus(d, { status: 'delivered', receivedBy: 'Anil' })).status).toBe(200);
+    expect((await Job.findById(j._id).lean()).status).toBe('delivered');
+  });
+
+  test('COD amount defaults to the invoice balance; unpaid delivery needs a release', async () => {
+    const j = await mk();
+    const inv = await make.invoice(a.admin, cust, { lines: [{ amount: 2000, rate: 18 }], jobId: j._id });
+    await Invoice.updateOne({ _id: inv._id }, { $set: { paidAmount: 360, balanceAmount: 2000 } });
+    const info = await as(a.tokens.admin).get(`/api/deliveries/payment-info?jobId=${j._id}`);
+    expect(info.body.data).toMatchObject({ invoiced: true, outstanding: 2000, suggestedMethod: 'COD' });
+    const noMethod = await as(a.tokens.admin).post('/api/deliveries', payload({ jobId: String(j._id), paymentMethod: undefined, codAmount: undefined }));
+    expect(noMethod.status).toBe(201);
+    expect(noMethod.body.data.delivery).toMatchObject({ paymentMethod: 'COD', codAmount: 2000 });
+    const tooMuch = await as(a.tokens.admin).post('/api/deliveries', payload({ jobId: String(j._id), paymentMethod: 'COD', codAmount: 5000 }));
+    expect(tooMuch.status).toBe(400);
+    const prepaid = await sched(j);
+    expect(prepaid.body.warnings.map((w) => w.code)).toContain('UNPAID_PREPAID');
+    const d = noMethod.body.data.delivery;
+    const blocked = await setStatus(d, { status: 'delivered', receivedBy: 'Anil' });
+    expect(blocked.status).toBe(409);
+    expect(blocked.body.code).toBe('UNPAID_DELIVERY');
+    // Staff without the release permission cannot override it; the owner can, with a reason.
+    const staffTry = await as(a.tokens.staff1).put(`/api/deliveries/${d._id}/status`, { status: 'delivered', receivedBy: 'Anil', releaseUnpaid: { reason: 'Trusted client' } });
+    expect(staffTry.status).toBe(403);
+    // Once the invoice is paid, it goes through with no release.
+    await Invoice.updateOne({ _id: inv._id }, { $set: { balanceAmount: 0, paidAmount: 2360 } });
+    expect((await setStatus(d, { status: 'delivered', receivedBy: 'Anil' })).status).toBe(200);
+  });
+
+  test('overdue means open and past its delivery day, the same in Dispatch and the Dashboard', async () => {
+    const j = await mk();
+    const late = (await sched(j, { deliveryDate: dateStr(-3) })).body.data.delivery;
+    const doneLate = (await sched(j, { deliveryDate: dateStr(-4) })).body.data.delivery;
+    await setStatus(doneLate, { status: 'delivered', receivedBy: 'X', deliveredQuantity: 1 });
+    const list = await as(a.tokens.admin).get('/api/deliveries?view=all');
+    const dash = await as(a.tokens.admin).get('/api/dashboard/stats');
+    const dispatchOverdue = list.body.data.summary.overdue;
+    expect(dispatchOverdue).toBeGreaterThanOrEqual(1);
+    expect(dash.body.stats.overdueDeliveries).toBe(dispatchOverdue);
+    expect(String(late._id)).toBeTruthy();
+    const open = await Delivery.find({ status: { $in: ['scheduled', 'in_transit'] }, deliveryDate: { $lt: new Date(dateStr(0) + 'T00:00:00Z') }, dataScope: a.admin.dataScope }).countDocuments();
+    expect(open).toBe(dispatchOverdue);
+  });
+});
+
+describe('per-line delivery, overdue view and dashboard value', () => {
+  const Job = require('../src/models/Job');
+  test('payment-info lists lines; per-line partial delivery; excess refused; overdue view and dashboard value agree', async () => {
+    const j = await make.job(a.admin, cust, { title: 'Two-line order', status: 'completed', orderLines: [{ productName: 'Cards', copies: 100, unit: 'pieces' }, { productName: 'Flyers', copies: 50, unit: 'pieces' }] });
+    const mk = (extra) => as(a.tokens.admin).post('/api/deliveries', payload({ jobId: String(j._id), paymentMethod: 'Prepaid', codAmount: 0, ...extra }));
+    const d = (await mk({ deliveryDate: dateStr(-2) })).body.data.delivery;
+    const info = await as(a.tokens.admin).get(`/api/deliveries/payment-info?jobId=${j._id}`);
+    expect(info.body.data.lines.map((l) => [l.key, l.ordered, l.remaining])).toEqual([[0, 100, 100], [1, 50, 50]]);
+    const st = (body) => as(a.tokens.admin).put(`/api/deliveries/${d._id}/status`, { status: 'delivered', receivedBy: 'X', ...body });
+    expect((await st({ deliveredItems: [{ key: 1, quantity: 80 }] })).status).toBe(409);
+    expect((await st({ deliveredItems: [{ key: 0, quantity: 40 }, { key: 1, quantity: 10 }] })).status).toBe(200);
+    const after = await as(a.tokens.admin).get(`/api/deliveries/payment-info?jobId=${j._id}`);
+    expect(after.body.data.lines.map((l) => l.remaining)).toEqual([60, 40]);
+    expect(await Job.findById(j._id).lean()).toMatchObject({ deliveryState: 'partial', deliveredQuantity: 50 });
+    // Overdue view uses the same rule as the summary and the dashboard.
+    const late = (await mk({ deliveryDate: dateStr(-3), paymentMethod: 'COD', codAmount: 250 })).body.data.delivery;
+    const view = await as(a.tokens.admin).get('/api/deliveries?view=overdue');
+    expect(view.status).toBe(200);
+    expect(view.body.data.deliveries.map((x) => x._id)).toContain(late._id);
+    expect(view.body.data.deliveries.length).toBe(view.body.data.summary.overdue);
+    const dash = await as(a.tokens.admin).get('/api/dashboard/stats');
+    expect(dash.body.stats.overdueDeliveries).toBe(view.body.data.summary.overdue);
+    expect(dash.body.stats.overdueDeliveryValue).toBeGreaterThanOrEqual(250);
   });
 });

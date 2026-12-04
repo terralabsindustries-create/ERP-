@@ -228,6 +228,8 @@ function toInvoiceLine(item = {}) {
     areaPerPiece: p.areaPerPiece,
     totalSquareFeet: p.totalArea,
     itemQuantity: p.isArea ? p.totalArea : p.quantity,
+    // Entered in inches (still stored in feet): the bill shows inches and sq in.
+    ...(p.isArea && unit === 'sqft' && item.dimensionUnit === 'in' ? { dimensionUnit: 'in' } : {}),
     totalAmount: p.amount,
     // Filled in by priceInvoiceDocument once the discount has been shared out.
     taxableValue: p.amount,
@@ -260,6 +262,7 @@ function toQuotationLine(item = {}) {
     width: p.width,
     area_per_piece: p.areaPerPiece,
     total_area: p.totalArea,
+    ...(p.isArea && unit === 'sqft' && item.dimension_unit === 'in' ? { dimension_unit: 'in' } : {}),
     tax_rate: parseGstRate(item.tax_rate) || 0,
     ...(item.pricing_snapshot ? { pricing_snapshot: item.pricing_snapshot } : {}),
     tax_amount: 0,
@@ -269,7 +272,7 @@ function toQuotationLine(item = {}) {
 
 /** The invoice line a quotation line becomes on conversion, at the quoted GST rate. */
 const quotationLineToInvoiceLine = (q) =>
-  toInvoiceLine({ itemName: q.item_name, description: q.description, hsnCode: q.hsn_code, quantity: q.quantity, unit: q.unit, unitPrice: q.unit_price, length: q.length, width: q.width, gstRate: q.tax_rate, pricingSnapshot: q.pricing_snapshot });
+  toInvoiceLine({ itemName: q.item_name, description: q.description, hsnCode: q.hsn_code, quantity: q.quantity, unit: q.unit, unitPrice: q.unit_price, length: q.length, width: q.width, gstRate: q.tax_rate, pricingSnapshot: q.pricing_snapshot, dimensionUnit: q.dimension_unit });
 
 const taxFields = (part) => ({
   taxableValue: part.taxableValue,
@@ -341,10 +344,14 @@ function priceQuotationDocument({ items = [], designCharge, designChargeGstRate,
   return { lines, totals };
 }
 
-/** "6 × 4 ft", or '' for a line without dimensions. */
+/** Dimensions entered in inches (stored in feet) are shown in inches. */
+const inInches = (line) => line && line.dimensionUnit === 'in' && line.unit === 'sqft';
+
+/** "6 × 4 ft" (or "72 × 48 in" for a line entered in inches), or '' for a line without dimensions. */
 function sizeLabel(line) {
   const meta = AREA_UNITS[line.unit];
   if (!meta || !(num(line.length) > 0 && num(line.width) > 0)) return '';
+  if (inInches(line)) return `${fmtQty(round4(num(line.length) * 12), 2)} × ${fmtQty(round4(num(line.width) * 12), 2)} in`;
   return `${fmtQty(line.length)} × ${fmtQty(line.width)} ${meta.dimension}`;
 }
 
@@ -353,9 +360,10 @@ function fmtQty(n, maxDigits = 4) {
   return Number.isInteger(v) ? String(v) : v.toLocaleString('en-IN', { maximumFractionDigits: maxDigits });
 }
 
-/** "240 sq ft". */
-function areaLabel(area, unit) {
+/** "240 sq ft"; for a line entered in inches "3,456 sq in (24 sq ft)" — the rate stays per sq ft. */
+function areaLabel(area, unit, dimensionUnit) {
   const meta = AREA_UNITS[unit];
+  if (dimensionUnit === 'in' && unit === 'sqft') return `${round2(num(area) * 144).toLocaleString('en-IN', { maximumFractionDigits: 2 })} sq in (${fmtQty(area)} sq ft)`;
   return `${fmtQty(area)} ${meta ? meta.label : unit || ''}`.trim();
 }
 

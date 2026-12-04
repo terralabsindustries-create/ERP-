@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { onDataChanged } from "@/lib/dataEvents";
 
 /**
  * Loads data for a screen and keeps the states a list needs apart:
@@ -16,7 +17,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 export function useLoader<T>(
   load: (signal: AbortSignal) => Promise<T>,
   deps: unknown[],
-  { enabled = true, pollMs }: { enabled?: boolean; pollMs?: number } = {}
+  { enabled = true, pollMs, refreshOnChange = true }: { enabled?: boolean; pollMs?: number; /** Reload when something else saves data (default). */ refreshOnChange?: boolean } = {}
 ) {
   const [data, setData] = useState<T | undefined>(undefined);
   const [error, setError] = useState<unknown>(null);
@@ -59,6 +60,17 @@ export function useLoader<T>(
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enabled, reload, ...deps]);
+
+  // Another part of the app saved something: re-read, once, shortly after the last change.
+  useEffect(() => {
+    if (!enabled || !refreshOnChange) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const off = onDataChanged(() => {
+      clearTimeout(timer);
+      timer = setTimeout(() => { if (document.visibilityState !== "hidden") reload(); }, 350);
+    });
+    return () => { off(); clearTimeout(timer); };
+  }, [enabled, refreshOnChange, reload]);
 
   useEffect(() => {
     if (!enabled || !pollMs) return;

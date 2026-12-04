@@ -123,6 +123,18 @@ export function DeliveryDetail({
                   {d.deliveryProof.note && <div className="mt-1 text-muted-foreground">{d.deliveryProof.note}</div>}
                 </Block>
               )}
+              {d.unpaidRelease && (
+                <Block title="Released unpaid">
+                  <div className="text-warning-strong">{formatINR(d.unpaidRelease.amount)} was still owed when this was delivered.</div>
+                  <div className="text-muted-foreground">Reason: {d.unpaidRelease.reason}</div>
+                  <div className="text-xs text-muted-foreground">{d.unpaidRelease.byName || "—"} · {fmtTime(d.unpaidRelease.at)}</div>
+                </Block>
+              )}
+              {!!d.deliveredItems?.length && (
+                <Block title="Delivered in this trip">
+                  <ul className="divide-y rounded-md border">{d.deliveredItems.map((i) => (<li key={i.key} className="flex justify-between px-3 py-2"><span>{i.description}</span><span className="num text-muted-foreground">× {i.quantity}</span></li>))}</ul>
+                </Block>
+              )}
               {d.status === "failed" && d.failureReason && (
                 <Block title="Why it failed">
                   <div className="text-destructive-strong">{d.failureReason}</div>
