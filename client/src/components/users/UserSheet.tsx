@@ -21,6 +21,7 @@ import {
   type TeamRecord
 } from "@/lib/userAdmin";
 import { cn } from "@/lib/utils";
+import { ConfirmDialog } from "@/components/data";
 import { EditorSection, EditorSheet } from "./EditorSheet";
 import { PermissionMatrix } from "./PermissionMatrix";
 
@@ -90,12 +91,19 @@ export function UserSheet({ open, onOpenChange, user, roles, teams, onSaved }: U
     return `Opens ${mods.length} section${mods.length === 1 ? "" : "s"}: ${mods.slice(0, 6).map(moduleLabel).join(", ")}${mods.length > 6 ? ` and ${mods.length - 6} more` : ""}.`;
   }, [selectedRole]);
 
-  const submit = async (e: React.FormEvent) => {
+  const [confirmOpen, setConfirmOpen] = useState(false);
+
+  // Granting access is asked about first: the admin sees who gets what before it is saved.
+  const submit = (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
     if (!fullName.trim() || !email.trim()) return setError("Enter their name and email address.");
     if (!roleChoice) return setError("Choose a role, or Custom access.");
+    setConfirmOpen(true);
+  };
 
+  const save = async () => {
+    setError("");
     const access = isCustom
       ? {
           accessRoleId: null,
@@ -149,6 +157,7 @@ export function UserSheet({ open, onOpenChange, user, roles, teams, onSaved }: U
   };
 
   return (
+    <>
     <EditorSheet
       open={open}
       onOpenChange={(o) => !saving && onOpenChange(o)}
@@ -350,5 +359,23 @@ export function UserSheet({ open, onOpenChange, user, roles, teams, onSaved }: U
         )}
       </EditorSection>
     </EditorSheet>
+    <ConfirmDialog
+      open={confirmOpen}
+      onOpenChange={setConfirmOpen}
+      title={inviting ? "Give this person access?" : "Change this person's access?"}
+      description={
+        <>
+          You are about to {inviting ? "give" : "set"} <strong>{fullName.trim() || "this person"}</strong> access as{" "}
+          <strong>{isCustom ? "Custom access" : selectedRole?.name}</strong>
+          {isCustom ? ` (${customPerms.length} permissions)` : ""}. {isCustom ? "" : changeSummary} They will be able to use it
+          {inviting ? " as soon as they accept the invitation" : " from their next action"}. Only continue if you trust them with it.
+        </>
+      }
+      confirmLabel={inviting ? "Yes, give access" : "Yes, save access"}
+      cancelLabel="Go back"
+      destructive={false}
+      onConfirm={save}
+    />
+    </>
   );
 }

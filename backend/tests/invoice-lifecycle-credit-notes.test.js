@@ -34,7 +34,7 @@ const thisMonth = () => {
 
 beforeAll(async () => {
   await connectTestDb('lifecycle');
-  org = await createOrg('lc');
+  org = await createOrg('lc', { managerPermissions: ['Dashboard', 'Jobs', 'Staff & Tasks', 'Customers', 'Invoicing', 'Invoicing: View', 'Invoicing: Create & Edit', 'Invoicing: Delete', 'Payments', 'Reports'] });
   other = await createOrg('lco');
   cust = await make.customer(org.admin, { name: 'Lifecycle Customer' });
   const settings = await Settings.getOrCreateSettings(org.admin._id);
@@ -93,6 +93,22 @@ describe('invoice numbering', () => {
   });
 });
 
+describe('the admin may edit and delete any invoice', () => {
+  test('edits amounts of an issued invoice and deletes another', async () => {
+    const mk = async () => {
+      const d = (await admin().post('/api/invoices', { customerId: String(cust._id), items: [line('Banners', 10, 100)] })).body.data.invoice;
+      return (await admin().patch(`/api/invoices/${d._id}/issue`)).body.data.invoice;
+    };
+    const a = await mk();
+    const edited = await admin().put(`/api/invoices/${a._id}`, { items: [line('Banners', 5, 100)] });
+    expect(edited.status).toBe(200);
+    expect(edited.body.data.invoice.totalAmount).toBe(590);
+    const b = await mk();
+    expect((await admin().del(`/api/invoices/${b._id}`)).status).toBe(200);
+    expect(await Invoice.findById(b._id)).toBeNull();
+  });
+});
+
 describe('issued invoices are protected', () => {
   let issued;
   beforeAll(async () => {
@@ -100,9 +116,11 @@ describe('issued invoices are protected', () => {
     issued = (await admin().patch(`/api/invoices/${d._id}/issue`)).body.data.invoice;
   });
 
-  test('amounts, customer and date cannot be edited', async () => {
+  const manager = () => as(org.tokens.manager);
+
+  test('amounts, customer and date cannot be edited (by anyone but the admin)', async () => {
     for (const body of [{ items: [line('Posters', 5, 100)] }, { discountAmount: 50 }, { invoiceDate: '2026-01-01' }, { isInterState: true }]) {
-      const res = await admin().put(`/api/invoices/${issued._id}`, body);
+      const res = await manager().put(`/api/invoices/${issued._id}`, body);
       expect(res.status).toBe(409);
       expect(res.body.code).toBe('INVOICE_ISSUED_LOCKED');
     }
@@ -115,8 +133,8 @@ describe('issued invoices are protected', () => {
     expect(res.body.data.invoice).toMatchObject({ notes: 'Deliver to gate 2', totalAmount: 1180 });
   });
 
-  test('cannot be deleted, only cancelled — keeping the number', async () => {
-    const del = await admin().del(`/api/invoices/${issued._id}`);
+  test('cannot be deleted, only cancelled — keeping the number (for anyone but the admin)', async () => {
+    const del = await manager().del(`/api/invoices/${issued._id}`);
     expect(del.status).toBe(409);
     expect(del.body.code).toBe('INVOICE_ISSUED_NOT_DELETABLE');
     const cancelled = await admin().patch(`/api/invoices/${issued._id}/cancel`, { reason: 'Raised in error' });

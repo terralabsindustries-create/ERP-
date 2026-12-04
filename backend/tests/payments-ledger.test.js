@@ -84,7 +84,7 @@ beforeAll(async () => {
   await connectTestDb('ledger');
   // The idempotency key's unique index must exist before concurrent submissions.
   await Payment.init();
-  org = await createOrg('pl');
+  org = await createOrg('pl', { managerPermissions: ['Dashboard', 'Jobs', 'Staff & Tasks', 'Customers', 'Invoicing', 'Invoicing: View', 'Invoicing: Create & Edit', 'Invoicing: Delete', 'Payments', 'Reports'] });
   other = await createOrg('po');
   admin = as(org.tokens.admin);
   cust = await make.customer(org.admin, { name: 'Lotus Publications' });
@@ -338,7 +338,7 @@ describe('reversals, edits and deletion', () => {
     // Taken off: the money stays on account. An issued invoice is never
     // deleted (it keeps its number), but it can now be cancelled.
     await admin.put(`/api/payments/${id}/allocations`, { allocations: [] });
-    const deleted = await admin.delete(`/api/invoices/${inv._id}`);
+    const deleted = await as(org.tokens.manager).delete(`/api/invoices/${inv._id}`);
     expect(deleted.status).toBe(409);
     expect(deleted.body.code).toBe('INVOICE_ISSUED_NOT_DELETABLE');
     expect((await admin.patch(`/api/invoices/${inv._id}/cancel`, { reason: 'Wrong customer' })).status).toBe(200);

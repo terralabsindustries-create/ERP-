@@ -228,7 +228,7 @@ describe('editing an invoice', () => {
 
   test('once issued, its amounts are locked (corrected with credit or debit notes)', async () => {
     await Invoice.updateOne({ _id: id }, { paidAmount: 1000, paymentStatus: 'partial', status: 'sent' });
-    const res = await admin().put(`/api/invoices/${id}`, { designCharge: 0, items: [{ ...cardLine, quantity: 10 }] });
+    const res = await as(org.tokens.manager).put(`/api/invoices/${id}`, { designCharge: 0, items: [{ ...cardLine, quantity: 10 }] });
     expect(res.status).toBe(409);
     expect(res.body.code).toBe('INVOICE_ISSUED_LOCKED');
   });

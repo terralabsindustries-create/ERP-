@@ -104,7 +104,7 @@ const deliveryOf = (i: InvoiceRow) => deliveryMeta[i.deliveryStatus || "untracke
 export function InvoicesView() {
   // Rows have Print: load printing in the background so the first print does not wait for it.
   useEffect(preparePrintingWhenIdle, []);
-  const { hasPermission } = useAuth();
+  const { hasPermission, user } = useAuth();
   const { toast } = useToast();
   const [params] = useSearchParams();
   const [rows, setRows] = useState<InvoiceRow[]>([]);
@@ -165,6 +165,7 @@ export function InvoicesView() {
   const canNote = hasPermission("Invoicing: Credit & Debit Notes");
 
   const canCreate = hasPermission("Invoicing: Create & Edit");
+  const isAdmin = user?.role === "admin";
   const canDelete = hasPermission("Invoicing: Delete");
   // Receipts are payments (POST /payments); either grant may record one against an invoice.
   const canPay = hasPermission("Payments: Record Payment") || hasPermission("Invoicing: Record Payment");
@@ -543,7 +544,7 @@ export function InvoicesView() {
             actions={(i) => [
               { label: "Open invoice", icon: Eye, onClick: () => { setSendVia(null); setViewing(i); } },
               // Issued invoices are tax documents: corrected with a credit/debit note, not edited.
-              { label: "Edit invoice", icon: Pencil, onClick: () => setEditing(i), hidden: !canCreate || i.status !== "draft" },
+              { label: "Edit invoice", icon: Pencil, onClick: () => setEditing(i), hidden: !canCreate || (i.status !== "draft" && !isAdmin) },
               { label: "Credit / debit note", icon: FileDiff, onClick: () => setNoting(i), hidden: !canNote || ["draft", "cancelled"].includes(i.status) },
               { label: "E-invoice / e-way bill", icon: FileCheck2, onClick: () => setComplying(i), hidden: ["draft", "cancelled"].includes(i.status) },
               { label: "Issue invoice", icon: FileCheck2, onClick: () => setIssuing(i), hidden: !canCreate || i.status !== "draft" },
@@ -559,7 +560,7 @@ export function InvoicesView() {
               { label: "Download PDF", icon: Download, onClick: () => download(i), hidden: !pdfAllowed(i) },
               { label: "Send by email", icon: Mail, onClick: () => send(i, "email"), hidden: !canEmail || !approved(i) },
               { label: "Send on WhatsApp", icon: MessageSquare, onClick: () => send(i, "whatsapp"), hidden: !canWhatsApp || !approved(i) },
-              { label: "Delete draft", icon: Trash2, destructive: true, separated: true, onClick: () => setDeleting(i), hidden: !canDelete || i.status !== "draft" }
+              { label: i.status === "draft" ? "Delete draft" : "Delete invoice", icon: Trash2, destructive: true, separated: true, onClick: () => setDeleting(i), hidden: !canDelete || (i.status !== "draft" && !isAdmin) }
             ]}
             actionsLabel={(i) => `Actions for ${i.invoiceNumber}`}
             mobile={(i) => {
@@ -681,7 +682,7 @@ export function InvoicesView() {
         open={!!deleting}
         onOpenChange={(o) => !o && setDeleting(null)}
         title={`Delete ${deleting?.invoiceNumber}?`}
-        description="The invoice is removed permanently. To keep a record instead, cancel it from the invoice."
+        description={deleting && deleting.status !== "draft" ? `${deleting.invoiceNumber} is an issued invoice. Deleting it removes it and its number permanently and takes it out of revenue and receivables. To keep a record instead, cancel it.` : "The invoice is removed permanently. To keep a record instead, cancel it from the invoice."}
         onConfirm={remove}
       />
     </PageShell>

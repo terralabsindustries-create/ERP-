@@ -1948,6 +1948,12 @@ class ApiClient {
   async updatePayslip(id: string, data: any) {
     return this.put(`/hr/payroll/${id}`, data);
   }
+  async decidePayslipDesignCharge(id: string, decision: 'applied' | 'rejected' | 'pending') {
+    return this.patch(`/hr/payroll/${id}/design-charge`, { decision });
+  }
+  async bulkDecideDesignCharge(ids: string[], decision: 'applied' | 'rejected' | 'pending') {
+    return this.post('/hr/payroll/design-charge/bulk', { ids, decision });
+  }
   async markPayslipPaid(id: string, data?: any) {
     return this.patch(`/hr/payroll/${id}/pay`, data || {});
   }

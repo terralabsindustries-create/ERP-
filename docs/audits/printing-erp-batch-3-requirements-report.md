@@ -30,7 +30,7 @@ Status key: **Done** (built and verified) · **Partial** (built with a stated li
 | 7 | Design-only bills: GST and PDF | Done | Design charge as the table line on design-only bills, with SAC; `Invoice.designChargeSacCode`; SAC field in the forms | `invoices-quotations.test.js`, rendered PDF |
 | 8 | Monthly design-charge reports and exports | Done | `GET /api/reports/design-charges/export` (xlsx/csv/pdf, month or year, bill by bill); Reports → Design charges → Export | `receipts-verification-exports.test.js` |
 | 9 | Designers' design charges before GST | Done | `routes/jobs.js /staff/stats` (earlier) | `staff-earnings.test.js` |
-| 10 | Printable compact job ticket | Done* | `services/jobTicketPdf.js`, `GET /api/jobs/:id/pdf` (prices can be hidden for the shop floor); job menu Print/Download | `job-ticket-workflow.test.js`, rendered PDF. *The old-software reference is not in the repo, so the layout is my own compact ruled table. |
+| 10 | Printable compact job ticket | Partial — layout built; match to the old software **not verifiable** (see re-audit, 2 Dec) | `services/jobTicketPdf.js`, `GET /api/jobs/:id/pdf` (prices can be hidden for the shop floor); job menu Print/Download | `job-ticket-workflow.test.js`, rendered PDF. *The old-software reference is not in the repo, so the layout is my own compact ruled table. |
 | 11 | Designers/authorised users edit eligible jobs (frontend + backend) | Done | Role preset upgrade; `utils/jobAccess.js jobWorkScope` (own and assigned jobs in list, open, edit, print, status); `PUT /api/jobs/:id` stage-change check | `job-ticket-workflow.test.js` |
 | 12 | "Not billed / do not invoice" | Done | `Job.billingHold`, `POST /api/jobs/:id/billing-hold`; blocked in invoice create, re-link, quotation conversion and sales-order invoicing; held jobs hidden from "To invoice"; UI pill and menu | Tests, browser |
 | 13 | GSTIN, HSN/SAC, GST rate, place of supply with validation | Done | Place of supply selector and reverse charge (`GstSupplyFields.tsx`); fallback to the customer's state; GST slab validation; SAC (6 digits); place of supply on PDF and view. GSTIN checksum already existed | `bill-approval-workflow.test.js` |
@@ -41,12 +41,12 @@ Status key: **Done** (built and verified) · **Partial** (built with a stated li
 | 18–19 | Customer statement PDF and Excel | Done (existing) | `routes/statements.js`, `StatementDialog.tsx` | `statements.test.js`, new test |
 | 20 | (crossed out) | Ignored | — | — |
 | 21 | GST statement PDF | Done | `services/gstStatementPdf.js`; `format=pdf` on `/api/gst-reports/export`; button on GST returns | Test |
-| 22 | Palette / size entry | **Blocked until the client sends the reference** (size entry part done) | Size entry improved: common print-size presets on "Finished size", and inches are now kept on every line (see 24). "Palette measurement" itself: no field, data or reference for it exists in the code, and the old-software reference was not supplied. It could mean shipping pallets (count/dimensions) or colour palettes (Pantone/spot colours), so no rule was invented. | — |
+| 22 | Palette / size entry | **Blocked until the client clarifies** (size entry part done; see re-audit, 2 Dec, for the source wording) | Size entry improved: common print-size presets on "Finished size", and inches are now kept on every line (see 24). "Palette measurement" itself: no field, data or reference for it exists in the code, and the old-software reference was not supplied. It could mean shipping pallets (count/dimensions) or colour palettes (Pantone/spot colours), so no rule was invented. | — |
 | 23 | Edit job from the row dropdown only | Done (already) | `Jobs.tsx` | Browser |
 | 24 | Inches shown consistently | Done | `dimensionUnit` on job items and invoice lines, `dimension_unit` on quotation lines (carried to the converted invoice). The form, job ticket PDF, invoice and quotation forms, bill view, and invoice and quotation PDFs show inches and sq in. The rate stays per sq ft. | Tests (job → bill, quotation → PDF → invoice) |
 | 25 | Edit line amounts consistently | Done | `LinePricingFields.tsx`: the amount before GST is editable and the rate is solved from it (`lib/lineTotal.ts`); the job dialog total incl. GST (earlier) | `line-total.test.mjs` |
 | 26 | Printing-team review with audit trail | Done | `routes/invoiceApprovals.js`, `InvoiceApprovalPanel.tsx`, `/bill-review` page, Printing team starter role, activity log | Tests, browser |
-| 27 | Mark complete and notify through WhatsApp/email; no false "sent" | Done (WhatsApp delivery depends on an approved template, see below) | `POST /api/jobs/:id/notify-ready` gives a real per-channel result; option in Update Status and in the job menu | Test (`not_configured`, no false send) |
+| 27 | Mark complete and notify through WhatsApp/email; no false "sent" | Done in code (2 Dec: free text no longer reported as "sent"; approved-template support added). Reliable delivery still needs a Meta-approved template, see below | `POST /api/jobs/:id/notify-ready` gives a real per-channel result; option in Update Status and in the job menu | Test (`not_configured`, no false send) |
 | 28 | Place for edits, doubts and remarks | Done | `models/Remark.js`, `routes/remarks.js`, `RemarksPanel.tsx` (bill view and job menu) | Tests, browser |
 | 29 | Designer: own bill count and pending count, designers only | Done | `GET /api/invoice-approvals/mine`; Staff dashboard tiles | Tests, browser |
 | 30 | Generated / approved / pending for Accounts, Managers, Admin only (API + UI) | Done | `GET /api/invoice-approvals/stats`; dashboard "Bills this month" | Tests, screenshot |
@@ -187,6 +187,9 @@ The test database was dropped afterwards.
 - **UI:** checked on screenshots and rendered PDFs. Fixed the receipt label overlap (F6). The invoice PDF shows inches, SAC, place of supply and the full ruled grid.
 
 ## WhatsApp dependency (separate from the requirement status)
+
+> **Corrected 2 Dec 2026.** The paragraph below said Meta refuses free text outside the window and Carbon reports the refusal. In fact Meta *accepts* the send (it returns a message ID) and reports the failure later on the status webhook (error 131047, "Re-engagement message"). Carbon was therefore showing "sent" for messages that might never arrive. Fixed on 2 Dec; see the re-audit section.
+
 "Tell the customer it's ready" (#27) sends a free-text WhatsApp message. Meta accepts free text only within 24 hours of the customer's last message. Outside that window Meta refuses it; Carbon reports the refusal and never shows "sent".
 
 For reliable delivery, the business needs an approved WhatsApp **template** for "job ready" in its Meta account, and that template must then be wired into `POST /api/jobs/:id/notify-ready`. Email works as soon as mail is configured.
@@ -197,7 +200,7 @@ This is an external dependency (Meta template approval), not a code defect.
 - **#22 (blocked):** needs the client's reference for "palette measurement" (shipping pallets or colour palettes?) and the old-software reference.
 - **#20:** excluded (crossed out in the brief).
 - **Approval rules:** kept as built until the client confirms, in particular blocking payment, sending and customer visibility until approval.
-- **Another session's work:** the 3 client type errors in the new `AccountReconciliation` / `GstinAudit` pages.
+- ~~**Another session's work:** the 3 client type errors in the new `AccountReconciliation` / `GstinAudit` pages.~~ Fixed 2 Dec (Panel titles added).
 - **Release steps** (not done; need authorisation):
   - commit
   - back up the database
@@ -211,8 +214,104 @@ This is an external dependency (Meta template approval), not a code defect.
 
 **Production: NO-GO until:**
 1. the client confirms the approval rules;
-2. the other session's 3 client type errors are fixed;
+2. ~~the other session's 3 client type errors are fixed;~~ done 2 Dec;
 3. migrations 001–006 have been run on a staging copy through the CLI, with the F1 fix included;
 4. the release is committed and backed up, with authorisation.
 
 #22 stays blocked and does not hold up release.
+
+## Re-audit, 2 Dec 2026
+
+The 33 requirements were checked against the code as it stands today, not against the status column above. Nothing was committed, deployed, migrated or run against a hosted database. Tests ran on a separate MongoDB (port 27117, data in a scratch folder), not the shared local one.
+
+### Code presence (all 33)
+For every requirement, the file, route or function the table names exists and does what the row says: 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 16, 17, 18–19, 21, 23, 24, 25, 26, 28, 29, 30, 31, 32 and 33. #20 is excluded, as before. The behaviour of 2, 3, 11–14, 16, 24, 26 and 29–31 is also exercised by the suites listed under tests, which all pass. 1, 4, 5, 6, 17, 23 and 33 are UI behaviours; this round checked their code but did not open them in a browser again.
+
+### TypeScript errors (fixed)
+`pages/AccountReconciliation.tsx` (2) and `pages/GstinAudit.tsx` (1) passed `<Panel>` without its required `title`:
+- AccountReconciliation: the first panel is now "Findings", with a count once the report has loaded. The loose `<h2>Audit trail</h2>` above the second panel became that panel's title, so the page no longer shows two headings for one panel.
+- GstinAudit: the panel is now "Customers to check", with the filtered count.
+
+`tsc --noEmit -p tsconfig.app.json` now reports no errors.
+
+### #10 Job ticket: what was checked and what cannot be
+The source brief says "Provide a job-ticket view in the style of the old software". No copy of the old software's ticket exists in the repository, the docs, or the earlier sessions' material. That means the following **cannot be verified and no match is claimed**:
+- paper size (A4 now; the old ticket may have been A5 or half-sheet);
+- field order and grouping;
+- which fields the old ticket had that Carbon lacks, or the reverse;
+- logo or letterhead placement, fonts and line weights;
+- whether it had copies or tear-offs (office / shop floor / customer);
+- what "#22 palette measurement" referred to on it.
+
+What was checked (rendered and inspected):
+- the A4 ruled layout with prices and without;
+- long notes wrap;
+- inch sizes show as total inches with sq in (sq ft);
+- the design charge line with its SAC;
+- "Not billed" shows in the details;
+- sign-off boxes.
+
+**Defect found and fixed:** the ticket left out production details the job already stores. Sales orders save GSM, printing method, finishing, imposition, artwork ref, production notes and additional processes. For an order with several lines, the specs of each line (`printSpecs.lines`) were never printed, and the ticket said only "Paper / stock: 2 items".
+
+`services/jobTicketPdf.js` now prints:
+- a production row (GSM, printing method, finishing, imposition, artwork ref), only when at least one is set;
+- a "Line specifications" table for multi-line orders (product and notes, qty, size, paper/GSM, printing/colours, lamination/finishing, imposition/sheets);
+- production notes under Instructions.
+
+A job without these fields prints exactly as before. Covered by `tests/job-ticket-pdf-content.test.js`.
+
+To close #10, the client needs to send a photo or scan of an old ticket. The layout can then be matched field by field.
+
+### #22 "Palette measurement": evidence and the question to ask
+- **Source wording** (the consolidated brief made from the handwritten notes): "22. Job-ticket palette measurement: Increase the palette measurement/size in the job ticket. (Exact intended measurement is unclear in the handwriting.)" Its "Clarifications to Confirm" section repeats that the exact meaning must be confirmed.
+- **In the code**, "palette" or "pallet" appears nowhere except this report. No field, data or reference exists for it.
+- **Correction to the earlier guesses** (shipping pallets or colour palettes): the item says *in the job ticket* and *increase … size*. So it may also be a layout request: make a box on the printed ticket bigger, for example the "Size" column (13% of the width) or "Finished size" in the print specification. It may also be a mis-read word ("plate", "panel", "paper").
+
+No field or measurement was invented. The client needs to answer: *"On the job ticket, what should be bigger: (a) a box on the printed ticket (which one), (b) a measurement you want to record (what is it, and in which unit), or (c) something else? A photo of the handwritten note, or of the old ticket, would settle it."*
+
+### #27 Job-ready WhatsApp: what was wrong, what was built, what is still needed
+**Finding:** `POST /api/jobs/:id/notify-ready` sent free text and reported "sent" whenever Meta returned a message ID. Outside the 24-hour customer-service window, Meta still returns an ID and then fails the message on the status webhook with 131047. Nothing listened for that on jobs. This was a false "sent", which #27 forbids.
+
+**Built (no credentials or approval needed):**
+- **Template choice.** New `Settings.jobReadyNotification` (template name, language, variable mapping).
+  - `GET` and `POST /api/whatsapp/settings/job-ready-template`. The POST needs "Settings: Edit".
+  - Saving checks the template on the connected Meta account: it must exist in that language, be APPROVED, and have every body variable mapped to a job value (customer name, job title, job number, business name).
+  - An empty name goes back to free text.
+- **Starter template `job_ready`** (UTILITY): "Hi {{1}}, your order {{2}} (job {{3}}) is complete and ready. …". It can be submitted from the WhatsApp page ("Templates the ERP sends") or with `scripts/createWhatsAppTemplates.js`.
+- **notify-ready**:
+  - With a template chosen, it sends that template with the job's values and reports `sent` (via template). A typed message then goes by email only, and the result says so.
+  - Without one, it sends free text and reports `accepted` with the 24-hour caveat, never `sent`.
+  - If Meta refuses the send outright, the result is `failed` (502), as before.
+- **Delivery tracking.**
+  - Every WhatsApp notice is kept on the job (`Job.readyNotices`, the last 10).
+  - The webhook moves a notice to delivered or read, or to failed. A 131047 failure is shown as "customer has not messaged you in the last 24 hours; choose a job-ready template".
+  - A failure is never overwritten by a later status.
+  - Payment-reminder status updates work as before.
+- **UI.**
+  - The WhatsApp page has a "Job-ready notices" picker that lists approved templates and maps variables for a custom one.
+  - "Tell the customer it's ready" shows whether WhatsApp will use a template or free text, and the last notice with its delivery status.
+  - "Accepted" is shown as "delivery not confirmed", including in the Update Status toast.
+- Tests: `tests/job-ready-whatsapp.test.js` (12, Meta mocked).
+
+**Still needed (external):**
+1. WhatsApp Business connected for the business.
+2. Submit `job_ready` (or the business's own template) and wait for Meta to approve it.
+3. Choose it under WhatsApp → Job-ready notices.
+4. In Meta's app settings, subscribe the webhook to `messages` and set `FACEBOOK_APP_SECRET` on the server. Without the webhook, notices stay "accepted" or "sent" and are never confirmed.
+
+**Data and release notes:**
+- `Job.readyNotices` and `Settings.jobReadyNotification` are new optional fields. No migration is needed and existing records are unchanged.
+- A sparse index on `readyNotices.messageId` is built when the server starts (autoIndex).
+
+### Tests run (2 Dec)
+- Client:
+  - `tsc --noEmit -p tsconfig.app.json`: 0 errors.
+  - Unit tests: 51/51.
+  - ESLint on the changed files: no new findings. The remaining `no-explicit-any` errors are on lines that were already there.
+- Backend (separate DB): 23 suites, **461/461 passed**:
+  - new: job-ready-whatsapp, job-ticket-pdf-content;
+  - job-ticket-workflow, job-ticket-billing, job-ticket-gst, job-edit-restrictions, job-visibility, job-delivery-status, job-pieces, job-paper-sheets;
+  - sales-orders, printing-workflow-e2e, production-fixes, access-control, tenant-isolation, gstin-audit, reconciliation, reconciliation-relink;
+  - bill-approval-workflow, proofs, invoice-pdf-layout, migrate-cli, subscription-payments.
+- Not done this round: a browser click-through of the new WhatsApp picker and notify dialog, and a full backend suite run.
+

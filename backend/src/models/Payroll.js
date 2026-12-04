@@ -35,7 +35,9 @@ const payrollSchema = new mongoose.Schema({
     allowances: { type: Number, default: 0 },
     specialAllowance: { type: Number, default: 0 },
     overtime: { type: Number, default: 0 },
-    bonus: { type: Number, default: 0 }
+    bonus: { type: Number, default: 0 },
+    // Design charge earned on job tickets; counted only while its decision is 'applied'
+    designCharge: { type: Number, default: 0 }
   },
   // Deductions (snapshot)
   deductions: {
@@ -66,6 +68,16 @@ const payrollSchema = new mongoose.Schema({
     notes: [String],
     unverified: [String],
     manualOverride: { pf: { type: Boolean, default: false }, esi: { type: Boolean, default: false } }
+  },
+
+  // Design charge (ex-GST) on jobs the linked login created in the period.
+  // Shown on every payslip; it joins the pay only once applied, and an
+  // applied or rejected decision can be reversed while the payslip is unpaid.
+  designCharge: {
+    amount: { type: Number, default: 0 },
+    jobs: { type: Number, default: 0 },
+    decision: { type: String, enum: ['pending', 'applied', 'rejected'], default: 'pending' },
+    decidedAt: { type: Date }
   },
 
   // Attendance summary for the period
@@ -122,7 +134,7 @@ payrollSchema.methods.recompute = function () {
   const e = this.earnings || {};
   const d = this.deductions || {};
   this.grossEarnings = (e.basic || 0) + (e.hra || 0) + (e.allowances || 0) +
-    (e.specialAllowance || 0) + (e.overtime || 0) + (e.bonus || 0);
+    (e.specialAllowance || 0) + (e.overtime || 0) + (e.bonus || 0) + (e.designCharge || 0);
   this.totalDeductions = (d.pf || 0) + (d.professionalTax || 0) + (d.esi || 0) +
     (d.loan || 0) + (d.lop || 0) + (d.other || 0);
   this.netPay = Math.max(0, this.grossEarnings - this.totalDeductions);

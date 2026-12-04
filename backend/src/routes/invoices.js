@@ -841,7 +841,9 @@ router.put('/:id', protect, requirePermission('Invoicing: Create & Edit'), [
       });
     }
 
-    if (invoice.status !== 'draft') {
+    // The admin may correct any invoice, issued or not; everyone else is held
+    // to the draft-only rule below.
+    if (invoice.status !== 'draft' && req.user.role !== 'admin') {
       const sameCustomer = (v) => String(idOf(v) || '') === String(invoice.customerId || '');
       const attempted = LOCKED_WHEN_ISSUED.filter((field) => req.body[field] !== undefined && !(field === 'customerId' && sameCustomer(req.body[field])));
       if (attempted.length) return res.status(409).json(ISSUED_LOCKED(invoice, attempted));
@@ -1028,7 +1030,9 @@ router.delete('/:id', protect, requirePermission('Invoicing: Delete'), async (re
 
     // An issued invoice is a tax document: it is cancelled (keeping its
     // number), never deleted. Only drafts can be removed.
-    if (invoice.status !== 'draft') {
+    // The admin may delete an issued invoice too (payments still have to come
+    // off first, above).
+    if (invoice.status !== 'draft' && req.user.role !== 'admin') {
       return res.status(409).json({
         status: 'error',
         code: 'INVOICE_ISSUED_NOT_DELETABLE',
@@ -1039,7 +1043,7 @@ router.delete('/:id', protect, requirePermission('Invoicing: Delete'), async (re
     // Delete the invoice completely — the version read above, so a payment
     // applied to it in the meantime stops the delete.
     const versionFilter = invoice.__v === undefined ? { __v: { $exists: false } } : { __v: invoice.__v };
-    const { deletedCount } = await Invoice.deleteOne({ _id: invoice._id, status: 'draft', ...versionFilter });
+    const { deletedCount } = await Invoice.deleteOne({ _id: invoice._id, status: invoice.status, ...versionFilter });
     if (!deletedCount) return res.status(409).json(INVOICE_CHANGED);
     await releaseQuotationForInvoice(invoice, 'invoice_deleted');
     // Stock taken when the draft was saved goes back (same as cancelling).
@@ -1048,7 +1052,7 @@ router.delete('/:id', protect, requirePermission('Invoicing: Delete'), async (re
 
     ActivityLog.logActivity({
       action: 'Invoice Deleted',
-      description: `Invoice ${invoice.invoiceNumber} was deleted`,
+      description: `Invoice ${invoice.invoiceNumber} was deleted${invoice.status !== 'draft' ? ` (was ${invoice.status}, deleted by admin)` : ''}`,
       entityType: 'invoice',
       entityId: invoice._id,
       entityName: invoice.invoiceNumber,

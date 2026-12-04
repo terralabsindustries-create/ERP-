@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { CheckCircle2, ChevronLeft, ChevronRight, FileDown, Loader2, RefreshCw, Trash2, Wallet } from "lucide-react";
+import { BadgeCheck, CheckCircle2, ChevronLeft, ChevronRight, FileDown, Loader2, RefreshCw, Trash2, Wallet, XCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -17,6 +17,8 @@ import { fmtDate, formatINR, plural, localDate } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+type DesignDecision = "pending" | "applied" | "rejected";
 
 interface Payslip {
   _id: string;
@@ -36,6 +38,7 @@ interface Payslip {
   paymentMethod?: string;
   earnings?: Record<string, number>;
   deductions?: Record<string, number>;
+  designCharge?: { amount: number; jobs: number; decision: DesignDecision };
 }
 
 interface Summary {
@@ -54,8 +57,13 @@ const STATUS: Record<Payslip["status"], { label: string; tone: PillTone }> = {
   generated: { label: "To pay", tone: "warning" },
   paid: { label: "Paid", tone: "success" }
 };
+const DESIGN: Record<DesignDecision, { label: string; tone: PillTone }> = {
+  pending: { label: "Not applied", tone: "warning" },
+  applied: { label: "Applied", tone: "success" },
+  rejected: { label: "Rejected", tone: "neutral" }
+};
 const PAY_METHODS: Record<string, string> = { "bank-transfer": "Bank transfer", cash: "Cash", cheque: "Cheque", upi: "UPI" };
-const EARNING_LABELS: Record<string, string> = { basic: "Basic", hra: "HRA", allowances: "Allowances", specialAllowance: "Special allowance", overtime: "Overtime", bonus: "Bonus" };
+const EARNING_LABELS: Record<string, string> = { basic: "Basic", hra: "HRA", allowances: "Allowances", specialAllowance: "Special allowance", overtime: "Overtime", bonus: "Bonus", designCharge: "Design charge" };
 const DEDUCTION_LABELS: Record<string, string> = { pf: "Provident fund", professionalTax: "Professional tax", esi: "ESI", loan: "Loan", lop: "Loss of pay", other: "Other" };
 
 function Breakdown({ title, items, labels, total, negative }: { title: string; items?: Record<string, number>; labels: Record<string, string>; total: number; negative?: boolean }) {
@@ -102,6 +110,8 @@ export default function Payroll() {
   const [payBusy, setPayBusy] = useState(false);
   const [deleting, setDeleting] = useState<Payslip | null>(null);
   const [detail, setDetail] = useState<Payslip | null>(null);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [designBusy, setDesignBusy] = useState(false);
 
   const label = `${MONTHS[period.month - 1]} ${period.year}`;
 
@@ -165,6 +175,26 @@ export default function Payroll() {
     } catch (error) {
       toast({ title: "Payroll not generated", description: error instanceof Error ? error.message : undefined, variant: "destructive" });
       throw error;
+    }
+  };
+
+  // Apply or reject the design charge on one payslip, or on every ticked one.
+  const decideDesign = async (ids: string[], decision: DesignDecision) => {
+    setDesignBusy(true);
+    try {
+      const res = (await (ids.length === 1 ? apiClient.decidePayslipDesignCharge(ids[0], decision) : apiClient.bulkDecideDesignCharge(ids, decision))) as { payslip?: Payslip; payslips?: Payslip[]; skipped?: unknown[] };
+      const changed = res?.payslips ?? (res?.payslip ? [res.payslip] : []);
+      toast({
+        title: `Design charge ${decision === "applied" ? "applied" : decision === "rejected" ? "rejected" : "reset"}`,
+        description: `${plural(changed.length, "payslip")} updated${res?.skipped?.length ? `; ${res.skipped.length} left as they were (no design charge, or already paid)` : ""}.`
+      });
+      setSelected(new Set());
+      if (detail && changed.length === 1 && changed[0]._id === detail._id) setDetail({ ...detail, ...changed[0] });
+      load();
+    } catch (error) {
+      toast({ title: "Design charge not updated", description: error instanceof Error ? error.message : undefined, variant: "destructive" });
+    } finally {
+      setDesignBusy(false);
     }
   };
 
@@ -254,6 +284,22 @@ export default function Payroll() {
         </div>
       ),
       sortValue: (p) => p.paidDays,
+      hideBelow: "md"
+    },
+    {
+      id: "design",
+      header: "Design charge",
+      align: "right",
+      cell: (p) =>
+        p.designCharge?.amount ? (
+          <div className="flex flex-col items-end gap-0.5">
+            <span className="num">{formatINR(p.designCharge.amount)}</span>
+            <StatusPill tone={DESIGN[p.designCharge.decision].tone}>{DESIGN[p.designCharge.decision].label}</StatusPill>
+          </div>
+        ) : (
+          <span className="text-muted-foreground">—</span>
+        ),
+      sortValue: (p) => p.designCharge?.amount || 0,
       hideBelow: "md"
     },
     { id: "gross", header: "Gross", align: "right", cell: (p) => formatINR(p.grossEarnings), sortValue: (p) => p.grossEarnings, hideBelow: "lg" },
@@ -373,7 +419,23 @@ export default function Payroll() {
         />
 
         <DataCard
-          toolbar={<Toolbar search={<SearchField value={search} onChange={setSearch} placeholder="Search name, code or designation" />} />}
+          toolbar={
+            <Toolbar search={<SearchField value={search} onChange={setSearch} placeholder="Search name, code or designation" />}>
+              {canProcess && selected.size > 0 && (
+                <>
+                  <span className="text-sm text-muted-foreground">{selected.size} selected</span>
+                  <Button size="sm" variant="outline" disabled={designBusy} onClick={() => decideDesign([...selected], "applied")}>
+                    <BadgeCheck />
+                    Apply design charge
+                  </Button>
+                  <Button size="sm" variant="outline" disabled={designBusy} onClick={() => decideDesign([...selected], "rejected")}>
+                    <XCircle />
+                    Reject design charge
+                  </Button>
+                </>
+              )}
+            </Toolbar>
+          }
           footer={
             !loading &&
             rows.length > 0 && (
@@ -393,6 +455,9 @@ export default function Payroll() {
             rows={rows}
             rowKey={(p) => p._id}
             loading={loading}
+            selectable={canProcess}
+            selected={selected}
+            onSelectedChange={setSelected}
             onRowClick={(p) => setDetail(p)}
             defaultSort={{ id: "employee", dir: "asc" }}
             actions={(p) => [
@@ -477,6 +542,36 @@ export default function Payroll() {
                     <dd className={cn("num mt-0.5 font-semibold", detail.lopDays && "text-destructive-strong")}>{detail.lopDays || 0}</dd>
                   </div>
                 </dl>
+                {!!detail.designCharge?.amount && (
+                  <section className="rounded-lg border p-4">
+                    <div className="flex items-center justify-between gap-3">
+                      <div>
+                        <div className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Design charge</div>
+                        <div className="num mt-1 text-xl font-semibold">{formatINR(detail.designCharge.amount)}</div>
+                        <div className="text-xs text-muted-foreground">
+                          {plural(detail.designCharge.jobs, "job")} this month, without GST
+                        </div>
+                      </div>
+                      <StatusPill tone={DESIGN[detail.designCharge.decision].tone}>{DESIGN[detail.designCharge.decision].label}</StatusPill>
+                    </div>
+                    {canProcess && detail.status !== "paid" && (
+                      <div className="mt-3 flex gap-2">
+                        {detail.designCharge.decision !== "applied" && (
+                          <Button size="sm" disabled={designBusy} onClick={() => decideDesign([detail._id], "applied")}>
+                            <BadgeCheck />
+                            {detail.designCharge.decision === "rejected" ? "Approve after all" : "Apply to pay"}
+                          </Button>
+                        )}
+                        {detail.designCharge.decision !== "rejected" && (
+                          <Button size="sm" variant="outline" disabled={designBusy} onClick={() => decideDesign([detail._id], "rejected")}>
+                            <XCircle />
+                            {detail.designCharge.decision === "applied" ? "Remove from pay" : "Reject"}
+                          </Button>
+                        )}
+                      </div>
+                    )}
+                  </section>
+                )}
                 <Breakdown title="Earnings" items={detail.earnings} labels={EARNING_LABELS} total={detail.grossEarnings} />
                 <Breakdown title="Deductions" items={detail.deductions} labels={DEDUCTION_LABELS} total={detail.totalDeductions} negative />
               </div>

@@ -153,7 +153,7 @@ describe('an invoice raised from a job ticket', () => {
 
     // Once issued, the amounts are locked: a changed discount is refused
     // (it is corrected with a credit note) and the GST stays as billed.
-    const discounted = await api().put(`/api/invoices/${invoice._id}`, { discountAmount: 88 });
+    const discounted = await request(app).put(`/api/invoices/${invoice._id}`).set(auth(org.tokens.manager)).send({ discountAmount: 88 });
     expect(discounted.status).toBe(409);
     expect(discounted.body.code).toBe('INVOICE_ISSUED_LOCKED');
     stored = await Invoice.findById(invoice._id);

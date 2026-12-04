@@ -4,6 +4,7 @@ const PDFDocument = require('pdfkit');
 const Payroll = require('../models/Payroll');
 const Employee = require('../models/Employee');
 const Attendance = require('../models/Attendance');
+const Job = require('../models/Job');
 const Settings = require('../models/Settings');
 const { settingsOwnerId, businessSettings } = require('../utils/businessSettings');
 const AccountTransaction = require('../models/AccountTransaction');
@@ -122,6 +123,17 @@ router.post('/generate', async (req, res) => {
     const dayCounts = resolveMonth({ attendance, leaves, start, end });
     const review = [];
 
+    // Design charge (without GST) on non-cancelled jobs each linked login created this month.
+    const loginIds = employees.map((e) => e.linkedUserId).filter(Boolean);
+    const designByLogin = new Map();
+    if (loginIds.length) {
+      const rows = await Job.aggregate([
+        { $match: { userId: { $in: loginIds }, status: { $ne: 'cancelled' }, 'designCharge.amount': { $gt: 0 }, createdAt: { $gte: start, $lt: end } } },
+        { $group: { _id: '$userId', amount: { $sum: '$designCharge.amount' }, jobs: { $sum: 1 } } }
+      ]);
+      rows.forEach((r) => designByLogin.set(String(r._id), { amount: round2(r.amount), jobs: r.jobs }));
+    }
+
     const own = { createdBy: req.user._id, userId: req.user._id };
     if (req.user.dataScope) own.dataScope = req.user.dataScope;
 
@@ -161,6 +173,11 @@ router.post('/generate', async (req, res) => {
       if (kept?.pf) { statutory.pfAuto = false; }
       if (kept?.esi) { statutory.esiAuto = false; }
 
+      // Keep an earlier apply / reject decision when payroll is regenerated.
+      const dc = (emp.linkedUserId && designByLogin.get(String(emp.linkedUserId))) || { amount: 0, jobs: 0 };
+      const dcDecision = existing?.designCharge?.decision || 'pending';
+      const dcApplied = dc.amount > 0 && dcDecision === 'applied';
+
       const payslipData = {
         employeeId: emp._id,
         employeeName: emp.name,
@@ -175,8 +192,10 @@ router.post('/generate', async (req, res) => {
           allowances: s.allowances || 0,
           specialAllowance: s.specialAllowance || 0,
           overtime: 0,
-          bonus: 0
+          bonus: 0,
+          designCharge: dcApplied ? dc.amount : 0
         },
+        designCharge: { amount: dc.amount, jobs: dc.jobs, decision: dc.amount > 0 ? dcDecision : 'pending', ...(existing?.designCharge?.decidedAt ? { decidedAt: existing.designCharge.decidedAt } : {}) },
         deductions: {
           pf: statutory.pfAuto ? statutory.result.employee.pf : (d.pf || 0),
           professionalTax: d.professionalTax || 0,
@@ -246,6 +265,65 @@ router.post('/generate', async (req, res) => {
   }
 });
 
+// Apply or reject the design charge on payslips. Allowed again after a
+// rejection (or an apply) for as long as the payslip is unpaid.
+async function decideDesignCharge(req, ids, decision) {
+  const payslips = await Payroll.find(scopeFilter(req, { _id: { $in: ids } }));
+  const changed = [];
+  const skipped = [];
+  for (const payslip of payslips) {
+    const amount = payslip.designCharge?.amount || 0;
+    if (payslip.status === 'paid') { skipped.push({ id: payslip._id, name: payslip.employeeName, reason: 'already paid' }); continue; }
+    if (!(amount > 0)) { skipped.push({ id: payslip._id, name: payslip.employeeName, reason: 'no design charge' }); continue; }
+    payslip.set('designCharge.decision', decision);
+    payslip.set('designCharge.decidedAt', new Date());
+    payslip.set('earnings.designCharge', decision === 'applied' ? amount : 0);
+    payslip.recompute();
+    const saved = await Payroll.findOneAndUpdate(
+      { _id: payslip._id, status: { $ne: 'paid' } },
+      { $set: { 'designCharge.decision': decision, 'designCharge.decidedAt': payslip.designCharge.decidedAt, 'earnings.designCharge': payslip.earnings.designCharge, grossEarnings: payslip.grossEarnings, totalDeductions: payslip.totalDeductions, netPay: payslip.netPay } },
+      { new: true }
+    );
+    if (!saved) { skipped.push({ id: payslip._id, name: payslip.employeeName, reason: 'paid in the meantime' }); continue; }
+    changed.push(saved);
+    audit(req, { action: `Design Charge ${decision === 'applied' ? 'Applied' : decision === 'rejected' ? 'Rejected' : 'Reset'}`, entityType: 'payroll', entityId: saved._id, entityName: `${saved.employeeName || ''} ${saved.periodLabel || ''}`.trim(), actionType: 'update', after: { designCharge: amount, decision, netPay: saved.netPay }, severity: 'high' });
+  }
+  return { changed, skipped };
+}
+
+const DECISIONS = ['pending', 'applied', 'rejected'];
+
+// POST /api/hr/payroll/design-charge/bulk  { ids: [payslipId], decision } - apply or reject for many
+router.post('/design-charge/bulk', async (req, res) => {
+  try {
+    const ids = Array.isArray(req.body.ids) ? req.body.ids.map(String) : [];
+    if (!ids.length || ids.some((id) => !mongoose.isValidObjectId(id))) return res.status(400).json({ status: 'error', message: 'Choose at least one payslip' });
+    if (!DECISIONS.includes(req.body.decision)) return res.status(400).json({ status: 'error', message: 'Decision must be applied, rejected or pending' });
+    const { changed, skipped } = await decideDesignCharge(req, ids, req.body.decision);
+    res.json({ status: 'success', message: `Design charge ${req.body.decision} on ${changed.length} payslip(s)${skipped.length ? `, ${skipped.length} left as they were` : ''}`, data: { payslips: changed, skipped } });
+  } catch (error) {
+    console.error('Bulk design charge error:', error);
+    res.status(500).json({ status: 'error', message: 'Server error while updating design charges' });
+  }
+});
+
+// PATCH /api/hr/payroll/:id/design-charge  { decision: 'applied' | 'rejected' | 'pending' }
+router.patch('/:id/design-charge', async (req, res) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ status: 'error', message: 'Payslip not found' });
+    if (!DECISIONS.includes(req.body.decision)) return res.status(400).json({ status: 'error', message: 'Decision must be applied, rejected or pending' });
+    const { changed, skipped } = await decideDesignCharge(req, [req.params.id], req.body.decision);
+    if (!changed.length) {
+      const why = skipped[0]?.reason;
+      return res.status(why ? 400 : 404).json({ status: 'error', message: why ? `Design charge not changed: ${why}` : 'Payslip not found' });
+    }
+    res.json({ status: 'success', message: `Design charge ${req.body.decision}`, data: { payslip: changed[0] } });
+  } catch (error) {
+    console.error('Design charge decision error:', error);
+    res.status(500).json({ status: 'error', message: 'Server error while updating the design charge' });
+  }
+});
+
 // PUT /api/hr/payroll/:id - adjust earnings/deductions and recompute
 router.put('/:id', async (req, res) => {
   try {
@@ -257,7 +335,7 @@ router.put('/:id', async (req, res) => {
 
     const beforeSnap = { earnings: payslip.earnings?.toObject ? payslip.earnings.toObject() : payslip.earnings, deductions: payslip.deductions?.toObject ? payslip.deductions.toObject() : payslip.deductions, netPay: payslip.netPay };
     if (req.body.earnings) {
-      Object.keys(req.body.earnings).forEach(k => { payslip.earnings[k] = Number(req.body.earnings[k]) || 0; });
+      Object.keys(req.body.earnings).filter(k => k !== 'designCharge').forEach(k => { payslip.earnings[k] = Number(req.body.earnings[k]) || 0; });
       payslip.markModified('earnings');
     }
     if (req.body.deductions) {
@@ -571,6 +649,7 @@ function buildPayslipPDF(payslip, settings) {
       if (e.allowances) earnRows.push(['Allowances', e.allowances]);
       if (e.overtime) earnRows.push(['Overtime', e.overtime]);
       if (e.bonus) earnRows.push(['Bonus', e.bonus]);
+      if (e.designCharge) earnRows.push(['Design Charge', e.designCharge]);
 
       const dedRows = [
         ['Income Tax', 0],

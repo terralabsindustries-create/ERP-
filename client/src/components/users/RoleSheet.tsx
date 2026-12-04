@@ -9,6 +9,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import apiClient from "@/lib/apiClient";
 import { BASE_ROLES, VIEW_ALL_ROLES, type AccessRoleRecord, type BaseRole } from "@/lib/userAdmin";
 import { cn } from "@/lib/utils";
+import { ConfirmDialog } from "@/components/data";
 import { EditorSection, EditorSheet } from "./EditorSheet";
 import { PermissionMatrix } from "./PermissionMatrix";
 
@@ -47,10 +48,18 @@ export function RoleSheet({ open, onOpenChange, role, copyOf, readOnly = false, 
 
   const canGrantViewAll = me?.role === "admin" || me?.canViewAllData === true;
 
-  const submit = async (e: React.FormEvent) => {
+  const [confirmOpen, setConfirmOpen] = useState(false);
+
+  // Granting access is asked about first: the admin sees what the role opens before it is saved.
+  const submit = (e: React.FormEvent) => {
     e.preventDefault();
     if (readOnly) return;
     if (!name.trim()) return setError("Give the role a name.");
+    setError("");
+    setConfirmOpen(true);
+  };
+
+  const save = async () => {
     setError("");
     setSaving(true);
     const body = {
@@ -83,6 +92,7 @@ export function RoleSheet({ open, onOpenChange, role, copyOf, readOnly = false, 
     : "Choose which parts of Carbon this role opens and what it can do in each.";
 
   return (
+    <>
     <EditorSheet
       open={open}
       onOpenChange={(o) => !saving && onOpenChange(o)}
@@ -189,5 +199,21 @@ export function RoleSheet({ open, onOpenChange, role, copyOf, readOnly = false, 
         <PermissionMatrix value={permissions} onChange={setPermissions} canGrant={hasPermission} readOnly={readOnly} />
       </EditorSection>
     </EditorSheet>
+    <ConfirmDialog
+      open={confirmOpen}
+      onOpenChange={setConfirmOpen}
+      title={role ? "Change this role's permissions?" : "Create this role?"}
+      description={
+        <>
+          <strong>{name.trim() || "This role"}</strong> will give {permissions.length} permission{permissions.length === 1 ? "" : "s"} to
+          {role ? " everyone who has it, from their next action" : " anyone you assign it to"}. Only continue if you trust them with that access.
+        </>
+      }
+      confirmLabel="Yes, save"
+      cancelLabel="Go back"
+      destructive={false}
+      onConfirm={save}
+    />
+    </>
   );
 }
