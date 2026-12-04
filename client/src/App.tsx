@@ -1,4 +1,5 @@
 import { Toaster } from "@/components/ui/toaster";
+import { PLANS_ENABLED } from "@/lib/features";
 import { Toaster as Sonner } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ThemeProvider } from "@/components/theme-provider";
@@ -186,7 +187,7 @@ const App = () => (
                         <Route path="/attendance" element={<PermissionRoute permission={["Human Resources", "Attendance"]}><Attendance /></PermissionRoute>} />
                         <Route path="/leaves" element={<PermissionRoute permission="Human Resources"><Leaves /></PermissionRoute>} />
                         <Route path="/payroll" element={<PermissionRoute permission="Payroll"><Payroll /></PermissionRoute>} />
-                        <Route path="/subscription" element={<Subscription />} />
+                        {PLANS_ENABLED && <Route path="/subscription" element={<Subscription />} />}
                         <Route path="/settings" element={<PermissionRoute permission="Settings"><Settings /></PermissionRoute>} />
                         <Route path="/activity-log" element={<PermissionRoute permission="Activity Log"><ActivityLog /></PermissionRoute>} />
                         <Route path="/users" element={<PermissionRoute permission="User Management"><UserManagement /></PermissionRoute>} />

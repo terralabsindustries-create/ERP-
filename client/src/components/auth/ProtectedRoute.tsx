@@ -2,6 +2,7 @@ import { Navigate } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
 import { Button } from "@/components/ui/button";
 import Subscription from "@/pages/Subscription";
+import { PLANS_ENABLED } from "@/lib/features";
 import { ErrorState } from "@/components/common/LoadState";
 
 interface ProtectedRouteProps {
@@ -34,7 +35,7 @@ export function ProtectedRoute({ children }: ProtectedRouteProps) {
     return <Navigate to="/auth" replace />;
   }
 
-  if (user.subscription?.isActive === false) {
+  if (PLANS_ENABLED && user.subscription?.isActive === false) {
     return (
       <div className="min-h-screen bg-background">
         <header className="flex items-center justify-between border-b px-6 py-4">

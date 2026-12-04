@@ -4,7 +4,7 @@ import apiClient from "@/lib/apiClient";
 /** A message to one person, e.g. "Ravi commented on …" (backend/src/models/Notification.js). */
 export interface AppNotification {
   _id: string;
-  type: "task_assigned" | "task_reassigned" | "task_status" | "task_comment" | "job_assigned";
+  type: "task_assigned" | "task_reassigned" | "task_status" | "task_comment" | "job_assigned" | "invoice_review" | "remark";
   title: string;
   message?: string;
   link?: string;

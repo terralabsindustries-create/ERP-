@@ -1,6 +1,7 @@
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { AppSidebar } from "./AppSidebar";
 import { Header } from "./Header";
+import { PLANS_ENABLED } from "@/lib/features";
 import { PlanPromptDialog } from "@/components/subscription/PlanPromptDialog";
 
 interface LayoutProps {
@@ -25,7 +26,7 @@ export function Layout({ children }: LayoutProps) {
           </main>
         </div>
       </div>
-      <PlanPromptDialog />
+      {PLANS_ENABLED && <PlanPromptDialog />}
     </SidebarProvider>
   );
 }

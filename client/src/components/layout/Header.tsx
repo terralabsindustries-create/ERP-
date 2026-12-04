@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from "react";
+import { PLANS_ENABLED } from "@/lib/features";
 import { Search, Users, Briefcase, FileText, Loader2, Plus, ChevronRight, LogOut, Settings, ShieldCheck, History, CreditCard } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -368,10 +369,12 @@ export function Header() {
                 )}
               </DropdownMenuLabel>
               <DropdownMenuSeparator />
-              <DropdownMenuItem onClick={() => navigate('/subscription')}>
-                <CreditCard className="h-4 w-4" />
-                Plan & billing
-              </DropdownMenuItem>
+              {PLANS_ENABLED && (
+                <DropdownMenuItem onClick={() => navigate('/subscription')}>
+                  <CreditCard className="h-4 w-4" />
+                  Plan & billing
+                </DropdownMenuItem>
+              )}
               {hasPermission("Settings") && (
                 <DropdownMenuItem onClick={() => navigate('/settings')}>
                   <Settings className="h-4 w-4" />

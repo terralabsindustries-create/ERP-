@@ -97,7 +97,7 @@ export default function GstinAudit() {
   return (
     <PageShell>
       <PageHeader eyebrow="Customers" title="GSTIN audit" description="Customers whose GSTIN is malformed, fails its check digit, or is registered in a different state from the customer's state. Correcting a customer never changes invoices already issued: they keep the details they were issued with." />
-      <Panel>
+      <Panel title="Customers to check" count={audit.data ? rows.length : undefined} countTone={rows.length ? "warning" : "default"}>
         <div className="flex flex-wrap items-end gap-3 p-4">
           <div className="space-y-1"><Label htmlFor="gst-search">Customer</Label><Input id="gst-search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search by name" /></div>
           <div className="space-y-1"><Label htmlFor="gst-type">Finding</Label>

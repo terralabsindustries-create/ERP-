@@ -950,7 +950,11 @@ class ApiClient {
     return this.post<{ billingHold: JobBillingHold }>(`/jobs/${id}/billing-hold`, { hold, reason });
   }
   notifyJobReady(id: string, channels: ('whatsapp' | 'email')[], message?: string) {
-    return this.post<{ results: Record<string, { status: 'sent' | 'not_configured' | 'no_contact' | 'failed'; message?: string }> }>(`/jobs/${id}/notify-ready`, { channels, message });
+    return this.post<{ results: Record<string, JobReadyResult> }>(`/jobs/${id}/notify-ready`, { channels, message });
+  }
+  /** Whether WhatsApp will send an approved template or free text, and earlier notices with their delivery status. */
+  getJobNotifyOptions(id: string) {
+    return this.get<JobNotifyOptions>(`/jobs/${id}/notify-ready`);
   }
 
   // ---- End-of-day collection verification (backend routes/paymentAccounts.js)
@@ -1281,6 +1285,14 @@ class ApiClient {
   /** The templates the ERP's invoice, quotation and reminder sends are written for. */
   async getWhatsAppStarterTemplates() {
     return this.get<any>('/whatsapp/starter-templates');
+  }
+
+  // The approved template "your job is ready" notices use (null = free text, 24-hour window only)
+  getJobReadyTemplate() {
+    return this.get<{ template: JobReadyTemplate | null; starterName: string; contextKeys: string[] }>('/whatsapp/settings/job-ready-template');
+  }
+  setJobReadyTemplate(data: { metaTemplateName: string; metaTemplateLanguage?: string; templateVariableMapping?: Record<string, string> }) {
+    return this.post<{ template: JobReadyTemplate | null }>('/whatsapp/settings/job-ready-template', data);
   }
 
   // WhatsApp Embedded Signup
@@ -1993,6 +2005,15 @@ export interface RemarkRecord {
   createdAt: string;
 }
 export interface JobBillingHold { active?: boolean; reason?: string; setByName?: string; setAt?: string; clearedByName?: string; clearedAt?: string }
+/**
+ * One channel's outcome from POST /jobs/:id/notify-ready. "accepted" means
+ * WhatsApp took a free-text message but delivery is not known yet: Meta
+ * delivers free text only within 24 hours of the customer's last message.
+ */
+export interface JobReadyResult { status: 'sent' | 'accepted' | 'not_configured' | 'no_contact' | 'failed'; message?: string; note?: string; via?: 'template' | 'text'; template?: string }
+export interface JobReadyNotice { via?: 'template' | 'text'; template?: string; status: 'accepted' | 'sent' | 'delivered' | 'read' | 'failed'; failureCode?: string; failureReason?: string; at?: string; updatedAt?: string; byName?: string }
+export interface JobReadyTemplate { name: string; language: string; mapping?: Record<string, string> }
+export interface JobNotifyOptions { whatsapp: { connected: boolean; mode: 'template' | 'text'; template: JobReadyTemplate | null }; notices: JobReadyNotice[] }
 export interface CollectionVerificationRecord {
   _id: string;
   paymentAccountId: string;

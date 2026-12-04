@@ -29,6 +29,7 @@ import { ConnectWhatsApp } from "@/components/whatsapp/ConnectWhatsApp";
 import { CreateTemplateDialog } from "@/components/whatsapp/CreateTemplateDialog";
 import { MessagePreview } from "@/components/whatsapp/MessagePreview";
 import { StarterTemplates } from "@/components/whatsapp/StarterTemplates";
+import { JobReadyTemplateSetting } from "@/components/whatsapp/JobReadyTemplateSetting";
 import {
   CATEGORY_LABEL,
   QUALITY_META,
@@ -600,7 +601,10 @@ export default function WhatsApp() {
                   )}
                 </DataCard>
 
-                <StarterTemplates starters={starters} templates={templates} canEdit={canEdit} onSubmitted={fetchTemplates} onPreview={setPreviewing} />
+                <div className="space-y-4">
+                  <StarterTemplates starters={starters} templates={templates} canEdit={canEdit} onSubmitted={fetchTemplates} onPreview={setPreviewing} />
+                  <JobReadyTemplateSetting templates={templates} canEdit={canEdit} />
+                </div>
               </div>
             )}
 

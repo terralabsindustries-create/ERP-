@@ -3,6 +3,7 @@ import { IndianRupee, Mail, MessageSquare } from "lucide-react";
 import { DocumentSavedDialog, type DocumentDetail, type SendOption } from "@/components/documents/DocumentSavedDialog";
 import { InvoicePaymentDialog, type PayableInvoice, type RecordedPaymentReceipt } from "@/components/invoices/InvoicePaymentDialog";
 import { ViewInvoiceDialog, type InvoiceSendChannel } from "@/components/invoices/ViewInvoiceDialog";
+import { APPROVAL_META, approvalOf, useCanApprove } from "@/components/invoices/InvoiceApprovalPanel";
 import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
 import apiClient from "@/lib/apiClient";
@@ -19,6 +20,8 @@ export interface SavedInvoice {
   customerId?: { _id?: string; name?: string } | string | null;
   paidAmount?: number;
   balanceAmount?: number;
+  /** The printing team's review (models/Invoice.js approval); none counts as approved. */
+  approval?: { status?: "pending" | "approved" | "rejected" } | null;
 }
 
 export const savedInvoiceId = (invoice: SavedInvoice | null | undefined) => invoice?._id || invoice?.id || "";
@@ -42,6 +45,7 @@ export function InvoiceSavedDialog({
   onInvoiceUpdated?: () => void;
 }) {
   const { hasPermission } = useAuth();
+  const canApprove = useCanApprove();
   const { toast } = useToast();
   const [sendVia, setSendVia] = useState<InvoiceSendChannel | null>(null);
   const [paying, setPaying] = useState<PayableInvoice | null>(null);
@@ -52,11 +56,16 @@ export function InvoiceSavedDialog({
 
   const number = invoice.invoiceNumber || "Invoice";
   const customer = invoice.customerName || (typeof invoice.customerId === "object" ? invoice.customerId?.name : undefined);
-  const canPdf = hasPermission("Invoicing: Download PDF");
+  // Until the printing team approves the bill, only reviewers may print or
+  // download it and no payment can be applied (the API refuses both), so
+  // those actions are not offered (utils/invoiceApproval.js).
+  const approval = approvalOf(invoice as never);
+  const approved = approval === "approved";
+  const canPdf = hasPermission("Invoicing: Download PDF") && (approved || canApprove);
   const balance = invoice.balanceAmount ?? Math.max(0, (invoice.totalAmount || 0) - (invoice.paidAmount || 0));
   const canRecordPayment =
     (hasPermission("Payments: Record Payment") || hasPermission("Invoicing: Record Payment")) &&
-    !["draft", "cancelled", "refunded", "paid"].includes(invoice.status || "") && balance > 0;
+    approved && !["draft", "cancelled", "refunded", "paid"].includes(invoice.status || "") && balance > 0;
   const openPayment = async () => {
     if (loadingPayment) return;
     setLoadingPayment(true);
@@ -66,7 +75,7 @@ export function InvoiceSavedDialog({
       const response = (await apiClient.getInvoice(id)) as { invoice?: PayableInvoice & { status?: string } };
       const current = response.invoice;
       const due = current?.balanceAmount ?? Math.max(0, (current?.totalAmount || 0) - (current?.paidAmount || 0));
-      if (!current || !current.customerId || !current.paymentStatus ||
+      if (!current || !current.customerId || !current.paymentStatus || approvalOf(current as never) !== "approved" ||
           ["draft", "cancelled", "refunded", "paid"].includes(current.status || "") || due <= 0) {
         onInvoiceUpdated?.();
         toast({ title: "No payment to record", description: "This invoice is no longer open for payment." });
@@ -87,7 +96,9 @@ export function InvoiceSavedDialog({
   const details: DocumentDetail[] = [
     { label: "Invoice no.", value: invoice.status === "draft" ? `${number} (draft)` : number, mono: true },
     ...(customer ? [{ label: "Customer", value: customer }] : []),
-    ...(invoice.totalAmount !== undefined ? [{ label: "Amount", value: formatINR(invoice.totalAmount), strong: true }] : [])
+    ...(invoice.totalAmount !== undefined ? [{ label: "Amount", value: formatINR(invoice.totalAmount), strong: true }] : []),
+    // A bill awaiting the printing team says so, since print, download and payment wait for it.
+    ...(!approved ? [{ label: "Printing team", value: `${APPROVAL_META[approval].label} — print, download and payment open once approved` }] : [])
   ];
 
   return (

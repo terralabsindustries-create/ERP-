@@ -68,10 +68,13 @@ export function UpdateStatusDialog({
       const channels = completing ? ([...(notify.whatsapp ? ["whatsapp"] : []), ...(notify.email ? ["email"] : [])] as ("whatsapp" | "email")[]) : [];
       if (channels.length) {
         // Each channel's real result: nothing is claimed as sent unless the provider accepted it.
-        const label: Record<string, string> = { sent: "sent", not_configured: "not set up — nothing sent", no_contact: "no contact details — nothing sent", failed: "failed — nothing sent" };
+        // WhatsApp "accepted" is not "delivered": the job shows delivery once WhatsApp confirms it.
+        const label: Record<string, string> = { sent: "sent", accepted: "accepted, delivery not confirmed yet", not_configured: "not set up — nothing sent", no_contact: "no contact details — nothing sent", failed: "failed — nothing sent" };
+        const describe = (r: { status: string; via?: string }) =>
+          r.status === "accepted" && r.via !== "template" ? `${label.accepted} (free text reaches only customers who messaged you in the last 24 hours)` : label[r.status] || r.status;
         try {
           const res = await apiClient.notifyJobReady(jobId, channels);
-          toast({ title: "Customer told", description: Object.entries(res.results).map(([c, r]) => `${c === "whatsapp" ? "WhatsApp" : "Email"}: ${label[r.status] || r.status}`).join(" · ") });
+          toast({ title: "Customer told", description: Object.entries(res.results).map(([c, r]) => `${c === "whatsapp" ? "WhatsApp" : "Email"}: ${describe(r)}`).join(" · ") });
         } catch (e) {
           const results = (e as { details?: { results?: Record<string, { status: string; message?: string }> } }).details?.results;
           toast({

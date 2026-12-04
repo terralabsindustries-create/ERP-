@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -6,7 +6,8 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { RemarksPanel } from "@/components/remarks/RemarksPanel";
 import { useToast } from "@/hooks/use-toast";
-import apiClient, { type JobBillingHold } from "@/lib/apiClient";
+import apiClient, { type JobBillingHold, type JobNotifyOptions, type JobReadyResult } from "@/lib/apiClient";
+import { fmtDateTime } from "@/lib/format";
 import { printOutcomeMessage } from "@/lib/printPdf";
 
 export type JobLike = { id?: string; _id?: string; title?: string; billingHold?: JobBillingHold | null; status?: string };
@@ -91,7 +92,9 @@ export function JobRemarksDialog({ job, onOpenChange }: { job: JobLike | null; o
   );
 }
 
-const RESULT: Record<string, string> = { sent: "Sent", not_configured: "Not set up — nothing sent", no_contact: "No contact details — nothing sent", failed: "Failed — nothing sent" };
+const RESULT: Record<string, string> = { sent: "Sent", accepted: "Accepted by WhatsApp — delivery not confirmed", not_configured: "Not set up — nothing sent", no_contact: "No contact details — nothing sent", failed: "Failed — nothing sent" };
+/** Delivery status of an earlier WhatsApp notice, as Meta last reported it. */
+const NOTICE: Record<string, string> = { accepted: "Accepted, delivery unknown", sent: "Sent", delivered: "Delivered", read: "Read", failed: "Not delivered" };
 
 /**
  * Tell the customer their completed job is ready, by WhatsApp and/or email
@@ -103,8 +106,18 @@ export function NotifyCustomerDialog({ job, onOpenChange }: { job: JobLike | nul
   const [email, setEmail] = useState(true);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
-  const [results, setResults] = useState<Record<string, { status: string; message?: string }> | null>(null);
+  const [results, setResults] = useState<Record<string, JobReadyResult> | null>(null);
   const [error, setError] = useState("");
+  const [options, setOptions] = useState<JobNotifyOptions | null>(null);
+  const jobId = job ? idOf(job) : "";
+  const loadOptions = () => {
+    if (!jobId) return;
+    apiClient.getJobNotifyOptions(jobId).then(setOptions).catch(() => setOptions(null));
+  };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { setOptions(null); loadOptions(); }, [jobId]);
+  const wa = options?.whatsapp;
+  const lastNotice = options?.notices?.[0];
   const send = async () => {
     if (!job) return;
     setBusy(true);
@@ -113,8 +126,9 @@ export function NotifyCustomerDialog({ job, onOpenChange }: { job: JobLike | nul
     try {
       const res = await apiClient.notifyJobReady(idOf(job), [...(whatsapp ? ["whatsapp" as const] : []), ...(email ? ["email" as const] : [])], message.trim() || undefined);
       setResults(res.results);
+      loadOptions();
     } catch (e) {
-      const err = e as Error & { details?: { results?: Record<string, { status: string; message?: string }> }; data?: { results?: Record<string, { status: string; message?: string }> } };
+      const err = e as Error & { details?: { results?: Record<string, JobReadyResult> }; data?: { results?: Record<string, JobReadyResult> } };
       const r = err.data?.results || err.details?.results;
       if (r) setResults(r);
       else setError(err.message || "The customer was not notified.");
@@ -137,14 +151,29 @@ export function NotifyCustomerDialog({ job, onOpenChange }: { job: JobLike | nul
           <div className="space-y-1.5">
             <Label htmlFor="notify-message">Message (optional)</Label>
             <Textarea id="notify-message" rows={3} maxLength={1000} value={message} onChange={(e) => setMessage(e.target.value)} placeholder="Leave blank for: your job is complete and ready" />
+            {whatsapp && wa?.connected && (
+              <p className="text-xs text-muted-foreground" data-testid="notify-whatsapp-mode">
+                {wa.mode === "template"
+                  ? `WhatsApp sends your approved template “${wa.template?.name}”, which reaches the customer at any time. A typed message goes by email only.`
+                  : "WhatsApp sends this as free text. WhatsApp delivers it only if the customer has messaged you in the last 24 hours. To reach customers at any time, choose an approved “job ready” template in Settings > WhatsApp."}
+              </p>
+            )}
           </div>
+          {lastNotice && (
+            <p className="rounded-md bg-muted/60 px-3 py-2 text-xs" data-testid="notify-last-notice">
+              <span className="font-medium">Last WhatsApp notice{lastNotice.at ? ` (${fmtDateTime(lastNotice.at)})` : ""}:</span>{" "}
+              <span className={lastNotice.status === "failed" ? "text-destructive-strong" : lastNotice.status === "accepted" ? "text-warning-strong" : "text-success-strong"}>{NOTICE[lastNotice.status] || lastNotice.status}</span>
+              {lastNotice.status === "failed" && lastNotice.failureReason ? <span className="text-muted-foreground"> — {lastNotice.failureReason}</span> : null}
+            </p>
+          )}
           {results && (
             <ul className="space-y-1 rounded-md border p-3 text-sm" role="status">
               {Object.entries(results).map(([channel, r]) => (
                 <li key={channel}>
                   <span className="font-medium">{channel === "whatsapp" ? "WhatsApp" : "Email"}:</span>{" "}
-                  <span className={r.status === "sent" ? "text-success-strong" : "text-destructive-strong"}>{RESULT[r.status] || r.status}</span>
+                  <span className={r.status === "sent" ? "text-success-strong" : r.status === "accepted" ? "text-warning-strong" : "text-destructive-strong"}>{RESULT[r.status] || r.status}{r.via === "template" && r.template ? ` (template “${r.template}”)` : ""}</span>
                   {r.message && r.status !== "sent" ? <span className="text-muted-foreground"> — {r.message}</span> : null}
+                  {r.note ? <span className="block text-xs text-muted-foreground">{r.note}</span> : null}
                 </li>
               ))}
             </ul>

@@ -83,7 +83,7 @@ export default function AccountReconciliation() {
   return (
     <PageShell>
       <PageHeader eyebrow="Accounts" title="Account reconciliation" description="Payments and ledger entries that point at a payment account that is missing or belongs to another business. Re-linking changes only the account; amounts and dates stay, and nothing is deleted or created." />
-      <Panel>
+      <Panel title="Findings" count={report.data && !check?.error ? findings.length : undefined} countTone={findings.length ? "warning" : "default"}>
         {report.error && !report.data ? <ErrorState error={report.error} onRetry={report.reload} what="the reconciliation report" /> : !report.data ? <p className="p-6 text-sm text-muted-foreground">Loading…</p> : check?.error ? <p className="p-6 text-sm text-destructive" role="alert">{check.error}</p> : findings.length === 0 ? (
           <p className="p-6 text-sm text-muted-foreground" role="status">Every payment and ledger entry points at a valid account.</p>
         ) : (
@@ -91,8 +91,7 @@ export default function AccountReconciliation() {
             <tbody>{findings.map((f) => <Row key={`${f.entityType}-${f.entityId}-${f.found.paymentAccountId}`} f={f} canFix={canFix} accounts={(accounts.data as any) || []} onDone={refresh} />)}</tbody></table></div>
         )}
       </Panel>
-      <h2 className="mt-6 text-sm font-semibold">Audit trail</h2>
-      <Panel>
+      <Panel title="Audit trail">
         {(trail.data?.entries || []).length === 0 ? <p className="p-4 text-sm text-muted-foreground">No reconciliation actions yet.</p> : (
           <ul className="divide-y text-sm">{trail.data!.entries.map((e, i) => <li key={i} className="px-4 py-2">{fmtDateTime(e.at)} · {e.by} · <b>{e.action.startsWith("Account Link") ? "Re-linked" : "Reviewed"}</b> {e.record}{e.after?.accountName ? ` → ${e.after.accountName}` : ""} — {e.reason}</li>)}</ul>
         )}

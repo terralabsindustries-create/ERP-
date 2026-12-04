@@ -55,7 +55,7 @@ export const statusMeta = (status: string) =>
 
 /** What each status means for the person reading it, shown in the template preview. */
 export const STATUS_HELP: Record<StatusGroup, string> = {
-  approved: "Ready to send from invoices, quotations and payment reminders.",
+  approved: "Ready to send from invoices, quotations, payment reminders and job-ready notices.",
   review: "Meta is reviewing this template. It can be sent once approved, usually within 24 hours.",
   attention: "Meta won't deliver this template. Open WhatsApp Manager to see why, then edit it there or create a new one.",
   other: "This template can't be sent right now."
