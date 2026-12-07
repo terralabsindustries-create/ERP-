@@ -471,6 +471,31 @@ export function InvoicesView() {
 
       <InvoicePaymentReconciliation breakdown={s} />
 
+      {canPdf && view !== "to_invoice" && (
+        <section className="flex flex-col gap-3 rounded-lg border bg-card p-4 sm:flex-row sm:items-center sm:justify-between" aria-labelledby="invoice-printing-title">
+          <div className="space-y-1">
+            <h2 id="invoice-printing-title" className="flex items-center gap-2 text-sm font-semibold">
+              <Printer className="h-4 w-4" /> Invoice printing
+            </h2>
+            <p className="text-sm text-muted-foreground">
+              {s?.all === 0
+                ? "Create an invoice first, then print it here or from its invoice menu."
+                : selectedRows.length
+                  ? `${selectedRows.length} invoice${selectedRows.length === 1 ? "" : "s"} selected for printing.`
+                  : "Select invoices below to print them together, or use an invoice's menu to print one."}
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" disabled={!selectedRows.length || bulkBusy} onClick={printSelected}>
+              <Printer className="mr-1.5 h-4 w-4" /> Print selected
+            </Button>
+            <Button size="sm" variant="outline" disabled={!selectedRows.length || bulkBusy} onClick={downloadSelected}>
+              <Download className="mr-1.5 h-4 w-4" /> Download PDF
+            </Button>
+          </div>
+        </section>
+      )}
+
       <div className="space-y-4">
         <ViewTabs<View>
           value={view}
@@ -515,8 +540,6 @@ export function InvoicesView() {
             <div className="m-3 flex flex-wrap items-center gap-2 rounded-md border bg-muted/40 px-3 py-1.5 text-xs" role="region" aria-label="Bulk actions">
               <span className="font-medium">{selectedRows.length} selected</span>
               {canCreate && view === "draft" && <Button size="sm" variant="outline" className="h-7" disabled={bulkBusy} onClick={issueSelected}>Issue selected drafts</Button>}
-              {canPdf && <Button size="sm" variant="outline" className="h-7" disabled={bulkBusy} onClick={printSelected}><Printer className="mr-1 h-3.5 w-3.5" />Print selected</Button>}
-              {canPdf && <Button size="sm" variant="outline" className="h-7" disabled={bulkBusy} onClick={downloadSelected}><Download className="mr-1 h-3.5 w-3.5" />Download selected</Button>}
               {canEmail && <Button size="sm" variant="outline" className="h-7" disabled={bulkBusy} onClick={() => setBulkSend({ channel: "email", invoices: selectedRows })}><Mail className="mr-1 h-3.5 w-3.5" />Send email</Button>}
               {canWhatsApp && <Button size="sm" variant="outline" className="h-7" disabled={bulkBusy} onClick={() => setBulkSend({ channel: "whatsapp", invoices: selectedRows })}><MessageSquare className="mr-1 h-3.5 w-3.5" />Send WhatsApp</Button>}
               <Button size="sm" variant="ghost" className="h-7" onClick={() => setSelected(new Set())}>Clear</Button>

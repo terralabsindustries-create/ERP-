@@ -72,10 +72,15 @@ export function PermissionMatrix({ value, onChange, readOnly = false, canGrant =
     <div className={cn("space-y-3", className)}>
       {!readOnly && (
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-          <p className="text-sm text-muted-foreground">
-            <span className="num font-semibold text-foreground">{moduleCount}</span> sections and{" "}
-            <span className="num font-semibold text-foreground">{actionCount}</span> actions selected
-          </p>
+          <div>
+            <p className="text-sm text-muted-foreground">
+              <span className="num font-semibold text-foreground">{moduleCount}</span> sections and{" "}
+              <span className="num font-semibold text-foreground">{actionCount}</span> actions selected
+            </p>
+            {PERMISSION_TREE.some((group) => group.actions.some((action) => !canGrant(actionName(group.module, action)))) && (
+              <p className="mt-1 text-xs text-muted-foreground">Locked actions require an admin or someone who already holds that permission.</p>
+            )}
+          </div>
           <div className="relative sm:w-64">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
             <Input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Filter permissions" className="h-9 pl-8" aria-label="Filter permissions" />
@@ -157,11 +162,13 @@ export function PermissionMatrix({ value, onChange, readOnly = false, canGrant =
                             {actions.map((action) => {
                               const perm = actionName(module, action);
                               const id = `${switchId}-${slug(action)}`;
-                              const locked = !moduleOn || !canGrant(perm);
+                              const cannotGrant = !canGrant(perm);
+                              const locked = !moduleOn || cannotGrant;
                               return (
-                                <label key={perm} htmlFor={id} className={cn("inline-flex items-center gap-2 text-[13px]", locked ? "cursor-not-allowed" : "cursor-pointer")}>
-                                  <Checkbox id={id} checked={granted.has(perm)} disabled={locked} onCheckedChange={() => toggleAction(perm)} />
+                                <label key={perm} htmlFor={id} title={cannotGrant ? "Only an admin or someone who already has this permission can grant it." : undefined} className={cn("inline-flex items-center gap-2 text-[13px]", locked ? "cursor-not-allowed" : "cursor-pointer")}>
+                                  <Checkbox id={id} checked={granted.has(perm)} disabled={locked} aria-label={`${info.label}: ${action}${cannotGrant ? " (cannot grant: you do not have this permission)" : ""}`} onCheckedChange={() => toggleAction(perm)} />
                                   {action}
+                                  {cannotGrant && <Lock className="h-3 w-3 text-muted-foreground" aria-label="You don't hold this permission yourself" />}
                                 </label>
                               );
                             })}
