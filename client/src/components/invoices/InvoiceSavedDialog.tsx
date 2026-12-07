@@ -3,7 +3,7 @@ import { IndianRupee, Mail, MessageSquare } from "lucide-react";
 import { DocumentSavedDialog, type DocumentDetail, type SendOption } from "@/components/documents/DocumentSavedDialog";
 import { InvoicePaymentDialog, type PayableInvoice, type RecordedPaymentReceipt } from "@/components/invoices/InvoicePaymentDialog";
 import { ViewInvoiceDialog, type InvoiceSendChannel } from "@/components/invoices/ViewInvoiceDialog";
-import { APPROVAL_META, approvalOf, useCanApprove } from "@/components/invoices/InvoiceApprovalPanel";
+import { APPROVAL_META, approvalOf } from "@/components/invoices/InvoiceApprovalPanel";
 import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
 import apiClient from "@/lib/apiClient";
@@ -45,7 +45,6 @@ export function InvoiceSavedDialog({
   onInvoiceUpdated?: () => void;
 }) {
   const { hasPermission } = useAuth();
-  const canApprove = useCanApprove();
   const { toast } = useToast();
   const [sendVia, setSendVia] = useState<InvoiceSendChannel | null>(null);
   const [paying, setPaying] = useState<PayableInvoice | null>(null);
@@ -56,16 +55,12 @@ export function InvoiceSavedDialog({
 
   const number = invoice.invoiceNumber || "Invoice";
   const customer = invoice.customerName || (typeof invoice.customerId === "object" ? invoice.customerId?.name : undefined);
-  // Until the printing team approves the bill, only reviewers may print or
-  // download it and no payment can be applied (the API refuses both), so
-  // those actions are not offered (utils/invoiceApproval.js).
   const approval = approvalOf(invoice as never);
-  const approved = approval === "approved";
-  const canPdf = hasPermission("Invoicing: Download PDF") && (approved || canApprove);
+  const canPdf = hasPermission("Invoicing: Download PDF");
   const balance = invoice.balanceAmount ?? Math.max(0, (invoice.totalAmount || 0) - (invoice.paidAmount || 0));
   const canRecordPayment =
     (hasPermission("Payments: Record Payment") || hasPermission("Invoicing: Record Payment")) &&
-    approved && !["draft", "cancelled", "refunded", "paid"].includes(invoice.status || "") && balance > 0;
+    !["draft", "cancelled", "refunded", "paid"].includes(invoice.status || "") && balance > 0;
   const openPayment = async () => {
     if (loadingPayment) return;
     setLoadingPayment(true);
@@ -75,7 +70,7 @@ export function InvoiceSavedDialog({
       const response = (await apiClient.getInvoice(id)) as { invoice?: PayableInvoice & { status?: string } };
       const current = response.invoice;
       const due = current?.balanceAmount ?? Math.max(0, (current?.totalAmount || 0) - (current?.paidAmount || 0));
-      if (!current || !current.customerId || !current.paymentStatus || approvalOf(current as never) !== "approved" ||
+      if (!current || !current.customerId || !current.paymentStatus ||
           ["draft", "cancelled", "refunded", "paid"].includes(current.status || "") || due <= 0) {
         onInvoiceUpdated?.();
         toast({ title: "No payment to record", description: "This invoice is no longer open for payment." });
@@ -97,8 +92,7 @@ export function InvoiceSavedDialog({
     { label: "Invoice no.", value: invoice.status === "draft" ? `${number} (draft)` : number, mono: true },
     ...(customer ? [{ label: "Customer", value: customer }] : []),
     ...(invoice.totalAmount !== undefined ? [{ label: "Amount", value: formatINR(invoice.totalAmount), strong: true }] : []),
-    // A bill awaiting the printing team says so, since print, download and payment wait for it.
-    ...(!approved ? [{ label: "Printing team", value: `${APPROVAL_META[approval].label} — print, download and payment open once approved` }] : [])
+    ...(approval !== "approved" ? [{ label: "Printing team review", value: `${APPROVAL_META[approval].label} (optional)` }] : [])
   ];
 
   return (

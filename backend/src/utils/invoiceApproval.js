@@ -8,8 +8,8 @@ const { userCan } = require('../middleware/requirePermission');
     (recorded as auto-approved, so the trail shows who and why).
   - Invoices without an approval record (made before this step, or by tools
     that don't set it) count as approved; migration 006 writes that down.
-  - Until a bill is approved only reviewers may download or print it; nobody
-    may send it to the customer or apply a payment to it.
+  - Review is optional for invoice operations. The decision and history remain
+    available to the printing team.
 */
 const APPROVE = 'Invoicing: Approve';
 const DOWNLOAD = 'Invoicing: Download PDF';
@@ -40,27 +40,18 @@ function initialApproval(user) {
   return { status: 'pending', history: [{ action: 'submitted', ...actor(user), at: now }] };
 }
 
-/** 409 body for an action that needs an approved bill. */
-const notApproved = (invoice, what) => ({
-  status: 'error',
-  code: 'INVOICE_NOT_APPROVED',
-  message: `${invoice.invoiceNumber} is ${approvalStatus(invoice) === 'rejected' ? 'rejected' : 'awaiting approval'} by the printing team, so it cannot be ${what} yet.`
-});
-
 /**
  * May this login get the PDF / print data of this bill?
- * Needs "Invoicing: Download PDF" (the admin always may); a bill not yet
- * approved only for reviewers. Returns null when allowed, else { status, body }.
+ * Needs "Invoicing: Download PDF" (the admin always may).
  */
-function pdfAccessProblem(user, invoice) {
+function pdfAccessProblem(user) {
   if (user.role !== 'admin' && !userCan(user, DOWNLOAD)) {
     return { status: 403, body: { status: 'error', code: 'PERMISSION_DENIED', message: 'You do not have permission to download or print bills ("Invoicing: Download PDF").' } };
   }
-  if (!isApproved(invoice) && !canApprove(user)) return { status: 409, body: notApproved(invoice, 'downloaded or printed') };
   return null;
 }
 
-/** Bills a customer may see or be reminded about: approved, or made before the review step. */
-const RELEASED = Object.freeze({ 'approval.status': { $nin: ['pending', 'rejected'] } });
+/** Review status does not restrict customer access to issued bills. */
+const RELEASED = Object.freeze({});
 
-module.exports = { RELEASED, APPROVE, DOWNLOAD, STATS_ROLES, canApprove, approvalStatus, isApproved, canSeeApprovalStats, isDesigner, initialApproval, notApproved, pdfAccessProblem, actor };
+module.exports = { RELEASED, APPROVE, DOWNLOAD, STATS_ROLES, canApprove, approvalStatus, isApproved, canSeeApprovalStats, isDesigner, initialApproval, pdfAccessProblem, actor };

@@ -44,7 +44,9 @@ const upload = multer({
     if (mimetype && extname) {
       return cb(null, true);
     } else {
-      cb(new Error('Invalid file type. Only common file types are allowed.'));
+      const rejected = new Error('Invalid file type. Only common file types are allowed.');
+      rejected.statusCode = 400; // a bad request, not a server fault
+      cb(rejected);
     }
   }
 });

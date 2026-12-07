@@ -25,9 +25,17 @@ interface InvoiceOption {
   _id: string;
   invoiceNumber: string;
   totalAmount: number;
+  paidAmount?: number;
+  /** What is still due, worked out by the server (the stored balance can be stale on older bills). */
+  outstandingAmount?: number;
   balanceAmount: number;
   dueDate?: string;
+  /** Why the bill cannot take a payment yet (not approved). */
+  paymentBlocked?: string;
 }
+
+const dueOf = (i: InvoiceOption) => i.outstandingAmount ?? i.balanceAmount ?? 0;
+const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 
 const NO_INVOICE = "none";
 
@@ -53,7 +61,7 @@ export function CreatePaymentDialog({ open, onOpenChange, onPaymentCreated }: Cr
   const [error, setError] = useState<string | null>(null);
   const { toast } = useToast();
   // The payment just recorded: its receipt can be printed or downloaded at once.
-  const [receipt, setReceipt] = useState<{ _id: string; paymentId: string; receiptNumber?: string; amount: number; invoiceNumber?: string } | null>(null);
+  const [receipt, setReceipt] = useState<{ _id: string; paymentId: string; receiptNumber?: string; amount: number; invoiceNumber?: string; onAccount?: number } | null>(null);
   // The key of the last submission: sent again only with the same payment, so
   // a retry after a dropped connection cannot record it twice.
   const attempt = useRef<{ signature: string; key: string } | null>(null);
@@ -71,12 +79,21 @@ export function CreatePaymentDialog({ open, onOpenChange, onPaymentCreated }: Cr
       setInvoices([]);
       return;
     }
+    // A reply for a customer that is no longer chosen is dropped: it must not
+    // replace the list (or let an invoice of the wrong customer be picked).
+    let current = true;
     setLoadingInvoices(true);
+    setInvoices([]);
     apiClient
       .getInvoices({ customerId: form.customerId, view: "unpaid", limit: 100, sortBy: "dueDate", sortOrder: "asc" })
-      .then((res: { invoices?: InvoiceOption[] }) => setInvoices((res?.invoices || []).filter((i) => i.balanceAmount > 0)))
-      .catch(() => setInvoices([]))
-      .finally(() => setLoadingInvoices(false));
+      .then((res: { invoices?: InvoiceOption[] }) => {
+        if (current) setInvoices((res?.invoices || []).filter((i) => dueOf(i) > 0.005));
+      })
+      .catch(() => current && setInvoices([]))
+      .finally(() => current && setLoadingInvoices(false));
+    return () => {
+      current = false;
+    };
   }, [form.customerId]);
 
   const selectedInvoice = invoices.find((i) => i._id === form.invoiceId);
@@ -89,15 +106,15 @@ export function CreatePaymentDialog({ open, onOpenChange, onPaymentCreated }: Cr
     const amount = Number(form.amount);
     if (!form.customerId) return setError("Choose the customer who paid.");
     if (!(amount > 0)) return setError("Enter the amount received.");
-    if (selectedInvoice && form.status === "completed" && amount > selectedInvoice.balanceAmount + 0.01) {
-      return setError(`That is more than the ${formatINR(selectedInvoice.balanceAmount)} still due on ${selectedInvoice.invoiceNumber}.`);
-    }
     const accountProblem = paymentAccountProblem(receiving.accounts, form.paymentMethod, form.paymentAccountId);
     if (accountProblem) return setError(accountProblem);
 
+    // Paying more than the invoice needs: the invoice gets what it is owed and
+    // the rest stays on the customer's account as an advance.
+    const toInvoice = selectedInvoice ? Math.min(amount, dueOf(selectedInvoice)) : 0;
     const payload = {
       customerId: form.customerId,
-      invoiceId: form.invoiceId === NO_INVOICE ? undefined : form.invoiceId,
+      allocations: selectedInvoice ? [{ invoiceId: selectedInvoice._id, amount: round2(toInvoice) }] : undefined,
       amount,
       paymentMethod: form.paymentMethod,
       paymentAccountId: form.paymentAccountId || undefined,
@@ -114,7 +131,7 @@ export function CreatePaymentDialog({ open, onOpenChange, onPaymentCreated }: Cr
       const created = (await apiClient.createPayment({ ...payload, idempotencyKey: attempt.current.key })) as { payment?: { _id: string; paymentId: string; receiptNumber?: string; amount: number } } | undefined;
       onPaymentCreated?.();
       onOpenChange(false);
-      if (created?.payment?._id) setReceipt({ ...created.payment, invoiceNumber: selectedInvoice?.invoiceNumber });
+      if (created?.payment?._id) setReceipt({ ...created.payment, invoiceNumber: selectedInvoice?.invoiceNumber, onAccount: round2(amount - toInvoice) > 0.005 ? round2(amount - toInvoice) : undefined });
       else toast({ title: "Payment recorded", description: selectedInvoice ? `${formatINR(amount)} recorded against ${selectedInvoice.invoiceNumber}.` : `${formatINR(amount)} recorded.` });
     } catch (err) {
       setError(err instanceof Error ? err.message : "The payment could not be recorded.");
@@ -133,7 +150,8 @@ export function CreatePaymentDialog({ open, onOpenChange, onPaymentCreated }: Cr
         details={[
           { label: "Receipt no.", value: receipt.receiptNumber || receipt.paymentId, mono: true },
           ...(receipt.invoiceNumber ? [{ label: "Invoice", value: receipt.invoiceNumber, mono: true }] : []),
-          { label: "Amount received", value: formatINR(receipt.amount), strong: true }
+          { label: "Amount received", value: formatINR(receipt.amount), strong: true },
+          ...(receipt.onAccount ? [{ label: "Held on account (advance)", value: formatINR(receipt.onAccount) }] : [])
         ]}
         documentKey={receipt._id}
         documentName={`Receipt ${receipt.receiptNumber || receipt.paymentId}`}
@@ -169,7 +187,7 @@ export function CreatePaymentDialog({ open, onOpenChange, onPaymentCreated }: Cr
               value={form.invoiceId}
               onValueChange={(v) => {
                 const inv = invoices.find((i) => i._id === v);
-                setForm((prev) => ({ ...prev, invoiceId: v, amount: inv ? String(inv.balanceAmount) : prev.amount }));
+                setForm((prev) => ({ ...prev, invoiceId: v, amount: inv ? String(dueOf(inv)) : prev.amount }));
               }}
               disabled={!form.customerId || loadingInvoices}
             >
@@ -179,8 +197,8 @@ export function CreatePaymentDialog({ open, onOpenChange, onPaymentCreated }: Cr
               <SelectContent>
                 <SelectItem value={NO_INVOICE}>No invoice (advance — allocate it later)</SelectItem>
                 {invoices.map((i) => (
-                  <SelectItem key={i._id} value={i._id}>
-                    {i.invoiceNumber} — {formatINR(i.balanceAmount)} due
+                  <SelectItem key={i._id} value={i._id} disabled={!!i.paymentBlocked} textValue={`${i.invoiceNumber} — ${formatINR(dueOf(i))} due`}>
+                    {i.invoiceNumber} — {formatINR(dueOf(i))} due{i.paymentBlocked ? ` (${i.paymentBlocked})` : ""}
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -188,6 +206,26 @@ export function CreatePaymentDialog({ open, onOpenChange, onPaymentCreated }: Cr
             {form.customerId && !loadingInvoices && invoices.length === 0 && (
               <p className="text-xs text-muted-foreground">This customer has no unpaid invoices.</p>
             )}
+            {selectedInvoice ? (
+              <div data-testid="invoice-summary" className="rounded-md border bg-muted/40 px-3 py-2 text-xs">
+                <div className="grid grid-cols-3 gap-2">
+                  <span><span className="block text-muted-foreground">Invoice total</span><span className="font-medium">{formatINR(selectedInvoice.totalAmount)}</span></span>
+                  <span><span className="block text-muted-foreground">Paid so far</span><span className="font-medium">{formatINR(selectedInvoice.paidAmount ?? 0)}</span></span>
+                  <span><span className="block text-muted-foreground">Outstanding</span><span className="font-medium">{formatINR(dueOf(selectedInvoice))}</span></span>
+                </div>
+                {Number(form.amount) > 0 && (
+                  <p data-testid="allocation-note" className="mt-2 text-muted-foreground">
+                    {Number(form.amount) > dueOf(selectedInvoice) + 0.005
+                      ? `${formatINR(dueOf(selectedInvoice))} clears ${selectedInvoice.invoiceNumber}; the other ${formatINR(round2(Number(form.amount) - dueOf(selectedInvoice)))} is kept on the customer's account as an advance.`
+                      : Math.abs(Number(form.amount) - dueOf(selectedInvoice)) < 0.005
+                        ? `Clears ${selectedInvoice.invoiceNumber} in full.`
+                        : `Part payment: ${formatINR(round2(dueOf(selectedInvoice) - Number(form.amount)))} will remain due on ${selectedInvoice.invoiceNumber}.`}
+                  </p>
+                )}
+              </div>
+            ) : form.customerId && Number(form.amount) > 0 ? (
+              <p data-testid="allocation-note" className="text-xs text-muted-foreground">Recorded as an advance on the customer's account; apply it to invoices later from the Payments list.</p>
+            ) : null}
           </div>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">

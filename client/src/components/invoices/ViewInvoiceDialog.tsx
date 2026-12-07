@@ -49,7 +49,7 @@ import {
 import apiClient, { type InvoiceApproval } from "@/lib/apiClient";
 import { useAuth } from "@/contexts/AuthContext";
 import { RemarksPanel } from "@/components/remarks/RemarksPanel";
-import { InvoiceApprovalPanel, APPROVAL_META, approvalOf, useCanApprove } from "./InvoiceApprovalPanel";
+import { InvoiceApprovalPanel, APPROVAL_META, approvalOf } from "./InvoiceApprovalPanel";
 import { InvoicePaymentDialog, type RecordedPaymentReceipt } from "./InvoicePaymentDialog";
 import { DocumentSavedDialog } from "@/components/documents/DocumentSavedDialog";
 import { GST_STATES } from "@/lib/gstStates";
@@ -174,7 +174,6 @@ export function ViewInvoiceDialog({ open, onOpenChange, invoice: listedInvoice, 
   const { toast } = useToast();
   const navigate = useNavigate();
   const { user, hasPermission } = useAuth();
-  const canApprove = useCanApprove();
   // "Invoicing: Download PDF" for print and download (the server checks it too).
   const canPdf = user?.role === "admin" || hasPermission("Invoicing: Download PDF");
   const canEdit = hasPermission("Invoicing: Create & Edit");
@@ -755,7 +754,7 @@ export function ViewInvoiceDialog({ open, onOpenChange, invoice: listedInvoice, 
 
           <DialogFooter className="flex-col sm:flex-row gap-2">
             <div className="flex flex-1 flex-wrap gap-2">
-              {canPdf && (approvalOf(invoice) === "approved" || canApprove) && (<>
+              {canPdf && (<>
               <Button
                 variant="outline"
                 onClick={handlePrint}
@@ -775,7 +774,6 @@ export function ViewInvoiceDialog({ open, onOpenChange, invoice: listedInvoice, 
                 Download PDF
               </Button>
               </>)}
-              {approvalOf(invoice) === "approved" && (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button variant="outline" disabled={loading || printing} className="gap-2">
@@ -795,9 +793,7 @@ export function ViewInvoiceDialog({ open, onOpenChange, invoice: listedInvoice, 
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
-              )}
-              {/* Direct payment once the bill is approved (the server checks too). */}
-              {canPay && approvalOf(invoice) === "approved" && !["draft", "cancelled", "refunded"].includes(invoice.status) && (invoice.balanceAmount ?? 0) > 0.005 && (
+              {canPay && !["draft", "cancelled", "refunded"].includes(invoice.status) && (invoice.balanceAmount ?? 0) > 0.005 && (
                 <Button variant="outline" className="gap-2" onClick={() => setPaying(true)}>
                   Record payment
                 </Button>
@@ -819,7 +815,7 @@ export function ViewInvoiceDialog({ open, onOpenChange, invoice: listedInvoice, 
         </DialogContent>
       </Dialog>
 
-      {/* Record a payment on this approved bill, then offer its receipt at once. */}
+      {/* Record a payment on this bill, then offer its receipt at once. */}
       <InvoicePaymentDialog
         invoice={paying ? (invoice as unknown as Parameters<typeof InvoicePaymentDialog>[0]["invoice"]) : null}
         onOpenChange={(o) => !o && setPaying(false)}

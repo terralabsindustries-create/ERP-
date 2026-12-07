@@ -75,7 +75,10 @@ function analyse(invoices, payments, paymentStateFor, now = new Date()) {
     const id = String(invoice._id);
     const total = round2(invoice.totalAmount);
     const storedPaid = round2(invoice.paidAmount);
-    const storedBalance = round2(invoice.balanceAmount ?? total - storedPaid);
+    // A balance that was never written is as wrong as a stale one (the totals
+    // sum the stored field, so such a bill counts as owing nothing).
+    const balanceMissing = invoice.balanceAmount === undefined || invoice.balanceAmount === null;
+    const storedBalance = balanceMissing ? NaN : round2(invoice.balanceAmount);
     const viaPayments = received.get(id) || 0;
     const hasManual = invoice.manualPaidAmount !== undefined && invoice.manualPaidAmount !== null;
     const manual = hasManual ? round2(invoice.manualPaidAmount) : Math.max(0, round2(storedPaid - viaPayments));
@@ -94,13 +97,13 @@ function analyse(invoices, payments, paymentStateFor, now = new Date()) {
     else if (issued && manual > HALF) issues.push('PART_PAID_BY_MANUAL_ENTRY');
     if (hasManual && Math.abs(round2(viaPayments + manual) - storedPaid) > HALF) issues.push('PAID_AMOUNT_DRIFT');
     if (!hasManual && viaPayments > storedPaid + HALF) issues.push('PAYMENTS_EXCEED_PAID_AMOUNT');
-    if (Math.abs(round2(total - storedPaid) - storedBalance) > HALF) issues.push('BALANCE_FIELD_STALE');
+    if (balanceMissing || Math.abs(round2(total - storedPaid) - storedBalance) > HALF) issues.push('BALANCE_FIELD_STALE');
     if (total <= HALF) issues.push('ZERO_TOTAL');
 
     const fix = {};
     if (derived.paymentStatus !== invoice.paymentStatus) fix.paymentStatus = derived.paymentStatus;
     if (derived.status !== invoice.status) fix.status = derived.status;
-    if (Math.abs(derived.balanceAmount - storedBalance) > HALF) fix.balanceAmount = derived.balanceAmount;
+    if (balanceMissing || Math.abs(derived.balanceAmount - storedBalance) > HALF) fix.balanceAmount = derived.balanceAmount;
     if (Object.keys(fix).length) {
       repairs.push({
         _id: invoice._id,

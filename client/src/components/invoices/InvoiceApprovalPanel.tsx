@@ -98,7 +98,7 @@ export function InvoiceApprovalPanel({ invoice, onChanged }: { invoice: { _id?: 
         <p className="rounded-md bg-destructive-soft px-3 py-2 text-sm text-destructive-strong">To change: {invoice.approval.note}</p>
       )}
       {status === "pending" && !canApprove && (
-        <p className="text-sm text-muted-foreground">Until the printing team approves it, this bill cannot be downloaded, sent or paid against.</p>
+        <p className="text-sm text-muted-foreground">Printing team review is optional. You can print, send, and record payment with the usual permissions.</p>
       )}
       {mode && (
         <div className="space-y-2">

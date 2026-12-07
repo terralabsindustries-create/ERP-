@@ -53,17 +53,15 @@ describe('a bill raised by staff', () => {
     expect(inv.approval.history[0]).toMatchObject({ action: 'submitted' });
   });
 
-  test('cannot be downloaded, sent or paid against before approval', async () => {
+  test('review is optional for printing and payment', async () => {
     const pdf = await api(org.tokens.staff1).get(`/api/invoices/${inv._id}/pdf`);
-    expect(pdf.status).toBe(409);
-    expect(pdf.body.code).toBe('INVOICE_NOT_APPROVED');
-    expect((await api(org.tokens.staff1).get(`/api/invoices/${inv._id}/print-data`)).status).toBe(409);
+    expect(pdf.status).toBe(200);
+    expect((await api(org.tokens.staff1).get(`/api/invoices/${inv._id}/print-data`)).status).toBe(200);
     const mail = await api(org.tokens.staff1).post(`/api/invoices/${inv._id}/send-email`, { email: 'x@example.test' });
-    expect(mail.status).toBe(409);
+    expect(mail.status).not.toBe(409);
     const pay = await api(org.tokens.staff1).post('/api/payments', { customerId: String(cust._id), invoiceId: inv._id, amount: 50, paymentMethod: 'cash', status: 'completed' });
-    expect(pay.status).toBe(409);
-    expect(pay.body.code).toBe('INVOICE_NOT_APPROVED');
-    // Money can still be taken on account and applied later.
+    expect(pay.status).toBe(201);
+    expect((await Invoice.findById(inv._id)).paidAmount).toBe(50);
     expect((await api(org.tokens.admin).post('/api/payments', { customerId: String(cust._id), amount: 50, paymentMethod: 'cash', status: 'completed' })).status).toBe(201);
   });
 
@@ -84,7 +82,7 @@ describe('a bill raised by staff', () => {
     expect((await api(org.tokens.staff2).post(`/api/invoice-approvals/${inv._id}/reject`, { reason: 'again' })).status).toBe(409);
   });
 
-  test('approval unlocks download (with the permission), sending and payment', async () => {
+  test('approval records a review decision without changing payment access', async () => {
     const approved = await api(org.tokens.staff2).post(`/api/invoice-approvals/${inv._id}/approve`, { note: 'Checked' });
     expect(approved.status).toBe(200);
     const stored = await Invoice.findById(inv._id).lean();
@@ -222,7 +220,7 @@ describe('recurring bills go through the same review', () => {
 });
 
 describe('the customer sees nothing until the bill is approved', () => {
-  test('portal list and totals leave out pending bills; reminders refuse them', async () => {
+  test('portal list and totals include pending bills; reminders are allowed', async () => {
     const shop = await make.customer(org.admin, { name: 'Portal Customer', phone: '9876500011', email: 'portal@example.test' });
     const pending = await raise(org.tokens.staff1, { customerId: String(shop._id) });
     const approved = await raise(org.tokens.admin, { customerId: String(shop._id) });
@@ -232,14 +230,12 @@ describe('the customer sees nothing until the bill is approved', () => {
     const portal = (url) => request(app).get(`/api/portal${url}`).set('X-Portal-Session', s);
     const list = (await portal('/invoices')).body.data.invoices.map((i) => i.invoiceNumber);
     expect(list).toContain(approved.invoiceNumber);
-    expect(list).not.toContain(pending.invoiceNumber);
+    expect(list).toContain(pending.invoiceNumber);
     const stats = (await portal('/stats/summary')).body.data.stats;
-    expect(stats.totalInvoices).toBe(1);
-    expect(stats.outstandingBalance).toBeCloseTo(approved.balanceAmount, 2);
+    expect(stats.totalInvoices).toBe(2);
+    expect(stats.outstandingBalance).toBeCloseTo(approved.balanceAmount + pending.balanceAmount, 2);
     const remind = await api(org.tokens.admin).post(`/api/payment-reminders/send/${pending._id}`, {});
-    expect(remind.status).toBe(409);
-    expect(remind.body.code).toBe('INVOICE_NOT_APPROVED');
-    // Once approved, the customer sees it.
+    expect(remind.status).not.toBe(409);
     await api(org.tokens.admin).post(`/api/invoice-approvals/${pending._id}/approve`, {});
     expect((await portal('/invoices')).body.data.invoices.map((i) => i.invoiceNumber)).toContain(pending.invoiceNumber);
   });

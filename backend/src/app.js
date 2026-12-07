@@ -423,6 +423,16 @@ app.use((err, req, res, next) => {
     });
   }
 
+  // Upload limits (multer): say what went wrong instead of a generic 500.
+  if (err.name === 'MulterError') {
+    const tooLarge = err.code === 'LIMIT_FILE_SIZE';
+    return res.status(tooLarge ? 413 : 400).json({
+      status: 'error',
+      code: err.code,
+      message: tooLarge ? 'That file is too large. The limit is 50 MB per file.' : err.message
+    });
+  }
+
   // Default error
   res.status(err.statusCode || 500).json({
     status: 'error',

@@ -14,7 +14,7 @@ import { GstComplianceDialog } from "@/components/invoices/GstComplianceDialog";
 import { InvoicePaymentDialog, type RecordedPaymentReceipt } from "@/components/invoices/InvoicePaymentDialog";
 import { InvoicePaymentReconciliation, type InvoicePaymentBreakdown } from "@/components/invoices/InvoicePaymentReconciliation";
 import { DocumentSavedDialog } from "@/components/documents/DocumentSavedDialog";
-import { APPROVAL_META, approvalOf, useCanApprove } from "@/components/invoices/InvoiceApprovalPanel";
+import { APPROVAL_META, approvalOf } from "@/components/invoices/InvoiceApprovalPanel";
 import { BulkSendInvoicesDialog } from "@/components/invoices/BulkSendInvoicesDialog";
 import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
@@ -175,11 +175,7 @@ export function InvoicesView() {
   const canWhatsApp = hasPermission("WhatsApp: Send Messages");
   const canUpdateDelivery = hasPermission("Delivery: Update Status");
   const canSelectRows = canCreate || canPdf || canEmail || canWhatsApp;
-  // Until the printing team approves a bill only reviewers print or download
-  // it, and nobody sends it or takes a payment on it (the server checks too).
-  const canApprove = useCanApprove();
-  const approved = (i: InvoiceRow) => approvalOf(i) === "approved";
-  const pdfAllowed = (i: InvoiceRow) => canPdf && (approved(i) || canApprove);
+  const pdfAllowed = (_i: InvoiceRow) => canPdf;
 
   const printSelected = async () => {
     if (!selectedRows.length || bulkBusy) return;
@@ -552,14 +548,14 @@ export function InvoicesView() {
                 label: balanceOf(i) > 0 && canPay ? "Record payment" : "Correct balance",
                 icon: IndianRupee,
                 onClick: () => setPaying(i),
-                hidden: ["draft", "cancelled"].includes(i.status) || !((canPay && balanceOf(i) > 0 && approved(i)) || canCorrect)
+                hidden: ["draft", "cancelled"].includes(i.status) || !((canPay && balanceOf(i) > 0) || canCorrect)
               },
               { label: "Mark delivered", icon: Truck, onClick: () => recordStandaloneDelivery(i, "delivered"), hidden: view !== "unpaid" || !canUpdateDelivery || i.deliverySource !== "invoice" || i.deliveryStatus === "delivered" },
               { label: "Mark not delivered", icon: Truck, onClick: () => recordStandaloneDelivery(i, "not_delivered"), hidden: view !== "unpaid" || !canUpdateDelivery || i.deliverySource !== "invoice" || i.deliveryStatus === "not_delivered" },
               { label: "Print", icon: Printer, onClick: () => print(i), hidden: !pdfAllowed(i), separated: true },
               { label: "Download PDF", icon: Download, onClick: () => download(i), hidden: !pdfAllowed(i) },
-              { label: "Send by email", icon: Mail, onClick: () => send(i, "email"), hidden: !canEmail || !approved(i) },
-              { label: "Send on WhatsApp", icon: MessageSquare, onClick: () => send(i, "whatsapp"), hidden: !canWhatsApp || !approved(i) },
+              { label: "Send by email", icon: Mail, onClick: () => send(i, "email"), hidden: !canEmail },
+              { label: "Send on WhatsApp", icon: MessageSquare, onClick: () => send(i, "whatsapp"), hidden: !canWhatsApp },
               { label: i.status === "draft" ? "Delete draft" : "Delete invoice", icon: Trash2, destructive: true, separated: true, onClick: () => setDeleting(i), hidden: !canDelete || (i.status !== "draft" && !isAdmin) }
             ]}
             actionsLabel={(i) => `Actions for ${i.invoiceNumber}`}

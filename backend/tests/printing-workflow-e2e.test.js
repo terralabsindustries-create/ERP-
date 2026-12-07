@@ -135,15 +135,14 @@ describe('quotation → job → production → bill → approval → payment →
     invoice = issued.body.data.invoice;
   });
 
-  test('before approval: no PDF, no payment, no balance correction', async () => {
-    expect((await api(desk).get(`/api/invoices/${invoice._id}/pdf`)).body.code).toBe('INVOICE_NOT_APPROVED');
-    const pay = await api(desk).post('/api/payments', { customerId: String(kerala._id), invoiceId: invoice._id, amount: 500, paymentMethod: 'upi', status: 'completed' });
-    expect(pay.status).toBe(409);
-    expect(pay.body.code).toBe('INVOICE_NOT_APPROVED');
-    const fix = await api(org.tokens.admin).patch(`/api/invoices/${invoice._id}/payment-status`, { manualPaidAmount: 500, reason: 'Cash taken earlier' });
-    expect(fix.status).toBe(409);
-    expect(fix.body.code).toBe('INVOICE_NOT_APPROVED');
-    // Nothing moved.
+  test('before approval: PDF, payment, and balance correction are available', async () => {
+    expect((await api(desk).get(`/api/invoices/${invoice._id}/pdf`)).status).toBe(200);
+    const pending = await make.invoice(org.staff1, kerala, { approval: { status: 'pending' } });
+    const pay = await api(desk).post('/api/payments', { customerId: String(kerala._id), invoiceId: pending._id, amount: 100, paymentMethod: 'upi', status: 'completed' });
+    expect(pay.status).toBe(201);
+    const fix = await api(org.tokens.admin).patch(`/api/invoices/${pending._id}/payment-status`, { manualPaidAmount: 50, reason: 'Cash taken earlier' });
+    expect(fix.status).toBe(200);
+    expect((await Invoice.findById(pending._id).lean()).paidAmount).toBe(150);
     expect((await Invoice.findById(invoice._id).lean()).paidAmount || 0).toBe(0);
     // The front desk cannot approve its own bill.
     expect((await api(desk).post(`/api/invoice-approvals/${invoice._id}/approve`, {})).status).toBe(403);

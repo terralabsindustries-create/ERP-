@@ -53,6 +53,26 @@ async function issueBeforeSending(invoice, populate) {
   return { invoice: await query, issued: true };
 }
 
+/**
+ * An invoice row as the list returns it, with what is really still due.
+ * `balanceAmount` is a stored copy that older records can have wrong (missing,
+ * or 0 on a bill nothing was paid on); the money owed is always the amount
+ * receivable (total adjusted by credit/debit notes) less what is paid, so that
+ * is what `outstandingAmount` and the returned `balanceAmount` say.
+ */
+function withOutstanding(row) {
+  if (['draft', 'cancelled', 'refunded'].includes(row.status)) return row;
+  const receivable = Invoice.receivableOf(row);
+  const paid = Math.max(0, Number(row.paidAmount || 0));
+  const outstanding = Math.round((Math.max(0, receivable - paid) + Number.EPSILON) * 100) / 100;
+  return {
+    ...row,
+    receivableAmount: receivable,
+    outstandingAmount: outstanding,
+    balanceAmount: outstanding
+  };
+}
+
 const SEND_POPULATE = [['customerId', 'name email phone address gstNumber'], ['jobId', 'title']];
 
 // Kept for the response shape: true once the invoice is issued.
@@ -425,7 +445,7 @@ router.get('/', protect, [
       .skip(skip)
       .limit(parseInt(limit));
 
-    let invoiceRows = invoices;
+    let invoiceRows = invoices.map((invoice) => withOutstanding(invoice.toObject()));
     if (req.query.view === 'unpaid' && invoices.length) {
       const jobIds = invoices.map((i) => i.jobId?._id).filter(Boolean);
       const invoiceIds = invoices.map((i) => i._id);
@@ -447,7 +467,7 @@ router.get('/', protect, [
       invoiceRows = invoices.map((invoice) => {
         const job = invoice.jobId;
         const state = deliveryState(job, byJob.get(String(job?._id)) || [], byInvoice.get(String(invoice._id)), invoice);
-        return { ...invoice.toObject(), deliveryStatus: state.status, deliveryEvidence: state.evidence, deliverySource: state.source };
+        return { ...withOutstanding(invoice.toObject()), deliveryStatus: state.status, deliveryEvidence: state.evidence, deliverySource: state.source };
       });
     }
     
@@ -1518,8 +1538,6 @@ router.post('/:id/send-email', protect, requirePermission('Invoicing: Send Email
     let invoice = await Invoice.findOne(query)
       .populate('customerId', 'name email phone address gstNumber')
       .populate('jobId', 'title');
-    // Only a bill the printing team has approved goes to the customer.
-    if (invoice && !approvalRules.isApproved(invoice)) return res.status(409).json(approvalRules.notApproved(invoice, 'sent to the customer'));
 
     if (!invoice) {
       return res.status(404).json({
@@ -1609,8 +1627,6 @@ router.post('/:id/send-whatsapp', protect, requirePermission('WhatsApp: Send Mes
     let invoice = await Invoice.findOne(query)
       .populate('customerId', 'name email phone address gstNumber')
       .populate('jobId', 'title');
-    // Only a bill the printing team has approved goes to the customer.
-    if (invoice && !approvalRules.isApproved(invoice)) return res.status(409).json(approvalRules.notApproved(invoice, 'sent to the customer'));
 
     if (!invoice) {
       return res.status(404).json({
@@ -1801,3 +1817,4 @@ module.exports = router;
 // Exposed so other routes (e.g. payment reminders, for PDF attachments) can build the same
 // company-info shape PDFService.generateInvoicePDFFromHTML expects, without duplicating it.
 module.exports.getCompanyInfo = getCompanyInfo;
+module.exports.withOutstanding = withOutstanding;

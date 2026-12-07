@@ -350,7 +350,7 @@ async function resolveAllocations(requested, { customerId, invoiceScope, existin
   const before = new Map(existing.map((a) => [keyOf(a.invoiceId), a]));
   const grown = wanted.filter((w) => !before.has(w.invoiceId) || w.amount > before.get(w.invoiceId).amount + HALF_PAISA);
   const invoices = grown.length
-    ? await Invoice.find({ _id: { $in: grown.map((w) => w.invoiceId) }, ...invoiceScope }).select('invoiceNumber customerId status approval.status')
+    ? await Invoice.find({ _id: { $in: grown.map((w) => w.invoiceId) }, ...invoiceScope }).select('invoiceNumber customerId status')
     : [];
   const byId = new Map(invoices.map((inv) => [String(inv._id), inv]));
   for (const w of grown) {
@@ -358,11 +358,6 @@ async function resolveAllocations(requested, { customerId, invoiceScope, existin
     if (!invoice) throw new LedgerError('Invoice not found', 404, 'INVOICE_NOT_FOUND');
     if (String(invoice.customerId) !== String(customerId)) throw new LedgerError(`${invoice.invoiceNumber} belongs to a different customer`, 400, 'WRONG_CUSTOMER');
     if (UNPAYABLE.includes(invoice.status)) throw new LedgerError(`${invoice.invoiceNumber} is ${invoice.status}; payments can only be applied to issued invoices`, 400, 'INVOICE_UNAVAILABLE');
-    // A bill the printing team has not approved yet takes no payment; the money
-    // can be recorded on account and applied once it is approved.
-    if (invoice.approval?.status && invoice.approval.status !== 'approved') {
-      throw new LedgerError(`${invoice.invoiceNumber} is awaiting the printing team's approval; record the money on account and apply it once the bill is approved`, 409, 'INVOICE_NOT_APPROVED');
-    }
   }
 
   return wanted.map((w) => {
@@ -430,11 +425,6 @@ async function correctManualPaid(invoiceFilter, manualPaidAmount) {
           400,
           'AMOUNT_EXCEEDS_TOTAL'
         );
-      }
-      // Like a payment, a correction cannot mark money as received on a bill
-      // the printing team has not approved (lowering it is always allowed).
-      if (manual > previousManual + HALF_PAISA && invoice.approval?.status && invoice.approval.status !== 'approved') {
-        throw new LedgerError(`${invoice.invoiceNumber} is awaiting the printing team's approval; correct its balance once the bill is approved`, 409, 'INVOICE_NOT_APPROVED');
       }
       const updated = await Invoice.findOneAndUpdate(
         { _id: invoice._id, totalAmount: invoice.totalAmount, ...atVersion(invoice) },

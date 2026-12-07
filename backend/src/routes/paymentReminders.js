@@ -365,8 +365,6 @@ router.post('/send/:invoiceId', protect, [
       return res.status(404).json({ status: 'error', message: 'Invoice not found' });
     }
 
-    if (!approvalRules.isApproved(invoice)) return res.status(409).json(approvalRules.notApproved(invoice, 'sent a payment reminder'));
-
     // Check if balance exists
     if (invoice.balanceAmount <= 0) {
       return res.status(400).json({ status: 'error', message: 'Invoice is already fully paid' });

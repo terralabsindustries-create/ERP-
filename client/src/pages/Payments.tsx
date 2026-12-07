@@ -255,6 +255,7 @@ export default function Payments() {
               },
               { label: "Mark received", icon: CheckCircle, onClick: () => setStatus(p, "completed"), hidden: !canRecord || p.status === "completed" },
               { label: "Mark failed (bounced)", icon: XCircle, onClick: () => setStatus(p, "failed"), hidden: !canRecord || p.status !== "completed" },
+              { label: "Cancel payment", icon: XCircle, onClick: () => setStatus(p, "cancelled"), hidden: !canRecord || !["completed", "pending"].includes(p.status) },
               { label: "Mark refunded", icon: RotateCcw, onClick: () => setStatus(p, "refunded"), hidden: !canRecord || p.status !== "completed" },
               { label: "Delete payment", icon: Trash2, destructive: true, separated: true, onClick: () => setDeleting(p), hidden: !canDelete }
             ]}
