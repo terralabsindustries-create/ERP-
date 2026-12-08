@@ -11,6 +11,7 @@ const Task = require('../models/Task');
 const { isSameOrgUser, orgScope } = require('../utils/accessScope');
 const { jobScope, jobWorkScope, ownJobsOnly } = require('../utils/jobAccess');
 const { notify } = require('../utils/notify');
+const { resolveLinePrices, PricingError } = require('../services/pricingService');
 const { HSN_PATTERN, priceLine, parseGstRate, round2 } = require('../utils/billing');
 
 /*
@@ -35,6 +36,11 @@ function jobItems(items) {
     const p = priceLine({ quantity: item.quantity, unitPrice: item.unitPrice });
     return { ...item, totalSquareFeet: 0, itemTotal: withGst(p.amount), dimensionUnit: undefined };
   });
+}
+
+/** Prices the job lines that name a product on the server (services/pricingService.js). */
+function priceJobLines(req, items, customerId, existing = []) {
+  return resolveLinePrices(items, { user: req.user, customerId, canOverride: userCan(req.user, 'Pricing Master: Override Price'), existing });
 }
 
 /**
@@ -513,13 +519,22 @@ router.post('/', protect, requirePermission('Jobs: Create & Edit'), jobValidatio
       }
     }
     const { userId: _userId, createdBy: _createdBy, dataScope: _dataScope, proofExemption: _px, skipProof: _sp, skipProofReason: _spr, ...fields } = req.body;
+    // Lines that name a product (paper, board, stickers…) are priced here from its
+    // quantity slabs; the rate the browser sent is only a preview. Other lines are kept as typed.
+    let pricedItems = req.body.items;
+    try {
+      pricedItems = await priceJobLines(req, req.body.items, req.body.customerId);
+    } catch (e) {
+      if (e instanceof PricingError) return res.status(e.status).json({ status: 'error', code: e.code, message: e.message });
+      throw e;
+    }
     const jobData = {
       ...fields,
       createdBy: req.user._id,
       userId: req.user._id,
       ...(req.user.dataScope && { dataScope: req.user.dataScope }),
       // Explicitly handle items array
-      items: jobItems(req.body.items),
+      items: jobItems(pricedItems),
       // Explicitly handle design charge
       designCharge: req.body.designCharge || null
     };
@@ -645,10 +660,19 @@ router.put('/:id', protect, requirePermission('Jobs: Create & Edit'), jobValidat
       }
     }
     delete changes.skipProof; delete changes.skipProofReason; delete changes.proofExemption_;
+    let pricedItems = req.body.items;
+    if (req.body.items !== undefined) {
+      try {
+        pricedItems = await priceJobLines(req, req.body.items, req.body.customerId || job.customerId, job.items.map((i) => i.toObject()));
+      } catch (e) {
+        if (e instanceof PricingError) return res.status(e.status).json({ status: 'error', code: e.code, message: e.message });
+        throw e;
+      }
+    }
     const updateData = {
       ...changes,
       // Explicitly handle items array
-      items: req.body.items !== undefined ? jobItems(req.body.items) : job.items,
+      items: req.body.items !== undefined ? jobItems(pricedItems) : job.items,
       // Explicitly handle design charge
       designCharge: req.body.designCharge !== undefined ? req.body.designCharge : job.designCharge
     };

@@ -378,6 +378,25 @@ router.get('/movements', async (req, res) => {
   }
 });
 
+// POST /api/inventory/quote { inventoryId, quantity, customerId? }
+// The selling rate of a stock item at a quantity (see services/stockPricing.js).
+// Read-only: it prices, it never moves stock.
+router.post('/quote', async (req, res) => {
+  try {
+    const { quoteStockItem, StockPricingError } = require('../services/stockPricing');
+    try {
+      const data = await quoteStockItem({ user: req.user, inventoryId: req.body?.inventoryId, customerId: req.body?.customerId, quantity: req.body?.quantity });
+      return res.json({ success: true, status: 'success', data });
+    } catch (e) {
+      if (e instanceof StockPricingError) return res.status(e.status).json({ success: false, status: 'error', code: e.code, message: e.message, details: e.details });
+      throw e;
+    }
+  } catch (error) {
+    console.error('Stock quote error:', error);
+    res.status(500).json({ success: false, status: 'error', message: 'Server error while pricing the stock item' });
+  }
+});
+
 router.get('/:id', async (req, res) => {
   try {
     // Build query with dataScope or userId filtering

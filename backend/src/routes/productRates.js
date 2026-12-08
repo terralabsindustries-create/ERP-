@@ -18,8 +18,38 @@ const productRules = [
   body('unit').optional().isIn(UNITS).withMessage('Choose a valid unit'),
   body('gstRate').optional().isFloat({ min: 0, max: 100 }).withMessage('GST must be 0 to 100%'),
   body('cessRate').optional().isFloat({ min: 0, max: 100 }).withMessage('Cess must be 0 to 100%'),
-  body('rules').optional().isArray({ max: 200 }).withMessage('Rules must be a list')
+  body('rules').optional().isArray({ max: 200 }).withMessage('Rules must be a list'),
+  body('itemType').optional({ values: 'falsy' }).isIn(['digital', 'flex', 'offset', 'general']).withMessage('Choose a valid item type'),
+  body('gsm').optional({ values: 'falsy' }).isFloat({ min: 0, max: 5000 }).withMessage('GSM must be 0 or more'),
+  body('sides').optional({ values: 'falsy' }).isIn(['simplex', 'duplex']).withMessage('Sides must be simplex or duplex'),
+  body('inventoryItemId').optional({ values: 'falsy' }).isMongoId().withMessage('Choose a valid stock item')
 ];
+
+// Item attributes of a paper / media product. Only keys present in the request
+// are written, so saving a product without them never wipes what is stored.
+const TEXT_ATTRS = ['mediaName', 'paperType', 'printSize'];
+function attributesOf(b) {
+  const f = {};
+  for (const k of TEXT_ATTRS) if (b[k] !== undefined) f[k] = String(b[k] || '').trim() || undefined;
+  if (b.itemType !== undefined) f.itemType = b.itemType || undefined;
+  if (b.gsm !== undefined) f.gsm = b.gsm === '' || b.gsm === null ? undefined : Number(b.gsm);
+  if (b.sides !== undefined) f.sides = b.sides || null;
+  if (b.inventoryItemId !== undefined) f.inventoryItemId = b.inventoryItemId || null;
+  return f;
+}
+
+/**
+ * The stock item a product sells must be in this business, and one stock item
+ * has one active product: the price of a stock item is never a guess between two.
+ */
+async function checkStockLink(req, inventoryItemId, selfId) {
+  if (!inventoryItemId) return null;
+  const stock = await mongoose.model('Inventory').exists({ _id: inventoryItemId, ...orgScope(req.user) });
+  if (!stock) return { status: 404, code: 'STOCK_ITEM_NOT_FOUND', message: 'Stock item not found' };
+  const other = await ProductRate.findOne({ inventoryItemId, isActive: true, ...orgScope(req.user), ...(selfId ? { _id: { $ne: selfId } } : {}) }).select('productName').lean();
+  if (other) return { status: 409, code: 'STOCK_ITEM_ALREADY_LINKED', message: `That stock item is already priced by "${other.productName}".` };
+  return null;
+}
 
 /** Validates the rule set and that every customer named belongs to this business. */
 async function normaliseProduct(req) {
@@ -138,7 +168,10 @@ router.post('/', productRules, validate, async (req, res) => {
   try {
     const { rules, errors, gstRate, unit } = await normaliseProduct(req);
     if (errors.length) return res.status(400).json({ status: 'error', code: 'INVALID_RATES', message: errors[0], errors });
-    const product = await ProductRate.create({ ...fieldsOf(req.body, gstRate, unit), rules, userId: req.user._id, updatedBy: req.user._id, ...(req.user.dataScope && { dataScope: req.user.dataScope }) });
+    const attrs = attributesOf(req.body);
+    const linkProblem = await checkStockLink(req, attrs.inventoryItemId);
+    if (linkProblem) return res.status(linkProblem.status).json({ status: 'error', code: linkProblem.code, message: linkProblem.message });
+    const product = await ProductRate.create({ ...fieldsOf(req.body, gstRate, unit), ...attrs, rules, userId: req.user._id, updatedBy: req.user._id, ...(req.user.dataScope && { dataScope: req.user.dataScope }) });
     invalidateProductCache(req.user);
     audit(req, { action: 'Product Rate Created', entityType: 'product_rate', entityId: product._id, entityName: product.productName, actionType: 'create', after: { rules: rules.length } });
     res.status(201).json({ status: 'success', data: { product } });
@@ -157,7 +190,13 @@ router.put('/:id', productRules, validate, async (req, res) => {
     const { rules, errors, gstRate, unit } = await normaliseProduct(req);
     if (errors.length) return res.status(400).json({ status: 'error', code: 'INVALID_RATES', message: errors[0], errors });
     const before = { rules: existing.rules.length, gstRate: existing.gstRate };
-    existing.set({ ...fieldsOf(req.body, gstRate, unit), rules, updatedBy: req.user._id });
+    const attrs = attributesOf(req.body);
+    // A product that stays active keeps its stock link unique; deactivating frees the link.
+    if (attrs.inventoryItemId !== undefined || (req.body.isActive !== false && !existing.isActive)) {
+      const linkProblem = await checkStockLink(req, req.body.isActive === false ? null : (attrs.inventoryItemId !== undefined ? attrs.inventoryItemId : existing.inventoryItemId), existing._id);
+      if (linkProblem) return res.status(linkProblem.status).json({ status: 'error', code: linkProblem.code, message: linkProblem.message });
+    }
+    existing.set({ ...fieldsOf(req.body, gstRate, unit), ...attrs, rules, updatedBy: req.user._id });
     await existing.save();
     invalidateProductCache(req.user);
     // Rate changes never touch saved orders: they keep their own pricing snapshot.

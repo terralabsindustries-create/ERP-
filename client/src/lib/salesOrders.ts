@@ -49,6 +49,8 @@ export interface ProductRateFull extends ProductRateSummary {
   hsnCode?: string;
   itemType?: "digital" | "flex" | "offset" | "general" | "";
   mediaName?: string; paperType?: string; gsm?: number | string; printSize?: string; sides?: "simplex" | "duplex" | "";
+  /** The stock item this product sells: its quantity slabs price that stock item, and invoices take stock from it by name. */
+  inventoryItemId?: string | null;
   rules: RateRule[];
 }
 

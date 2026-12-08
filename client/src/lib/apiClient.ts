@@ -1,6 +1,28 @@
 import { printPdf, saveFile, type PdfFile, type PrintOutcome } from "./printPdf";
 import { emitDataChanged } from './dataEvents';
 
+/** The selling rate of a stock item at a quantity (backend services/stockPricing.js). */
+export interface StockQuote {
+  inventoryId: string;
+  itemName: string;
+  unit?: string;
+  quantity: number;
+  /** Where the rate came from: a product's slab / customer rule, the stock item's selling price, or (flagged) its purchase price. */
+  source: string;
+  /** Unit price before GST. */
+  unitPriceExclTax: number;
+  gstRate: number;
+  taxable: number;
+  gst: number;
+  total: number;
+  /** Set when the rate came from a product; sending it with the line makes the server price the line itself. */
+  productRateId: string | null;
+  hsnCode?: string;
+  available: number;
+  enough: boolean;
+  warnings: { code: string; message: string }[];
+}
+
 // In the Electron app the backend runs on this machine on a port picked at
 // startup, so the preload hands us the address. In a browser `serpyDesktop` does
 // not exist and this falls straight through to the build-time value.
@@ -1235,6 +1257,16 @@ class ApiClient {
    */
   printInvoicePDF(invoiceId: string): Promise<PrintOutcome> {
     return printPdf(() => this.getInvoicePdfFile(invoiceId));
+  }
+
+  /** A link that opens this one invoice's PDF without signing in (for Share). Server: routes/invoiceShare.js. */
+  async createInvoiceShareLink(invoiceId: string) {
+    return this.post<{ url: string; expiresAt: string; invoiceNumber: string; fileName: string }>(`/invoices/${invoiceId}/share-link`, {});
+  }
+
+  /** Stock rate at a quantity: product slabs if the paper has a product, else its selling price. Server: services/stockPricing.js. */
+  async quoteStockItem(inventoryId: string, quantity: number, customerId?: string) {
+    return this.post<StockQuote>('/inventory/quote', { inventoryId, quantity, customerId: customerId || undefined });
   }
 
   async sendInvoiceEmail(invoiceId: string, email: string, message?: string) {

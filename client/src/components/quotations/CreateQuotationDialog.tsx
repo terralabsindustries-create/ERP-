@@ -17,6 +17,7 @@ import { DEFAULT_GST_RATE, draftTotals, gstRateProblem, lineDraftFrom, lineDraft
 import { useHsnGstRates, pickedGstRate } from "@/components/billing/useHsnGstRates";
 import { isAreaUnit } from "@/lib/billing";
 import { sellingRate } from "@/components/billing/stock";
+import { armedLine, disarmedLine, quotePatch, useStockSlabRates } from "@/components/billing/stockSlabRates";
 import { localDate } from "@/lib/format";
 import { moveFocusOnEnter } from "@/lib/formKeys";
 import { QuotationSavedDialog, type SavedQuotation } from "@/components/quotations/QuotationSavedDialog";
@@ -229,6 +230,15 @@ export const CreateQuotationDialog = ({
     setItems((list) => list.map((item, i) => (i === index ? { ...item, ...patch } : item)));
   };
 
+  // A stock item picked for a line is priced by its quantity slabs (server: /inventory/quote).
+  useStockSlabRates({
+    lines: items,
+    stockItems: inventoryItems,
+    customerId: formData.customer_id || undefined,
+    onQuote: (index, quote, sig) => updateItem(index, quotePatch(quote, sig, true)),
+    onError: (_index, message) => toast({ title: "No rate for this quantity", description: message, variant: "destructive" })
+  });
+
   // Picking an inventory item fills in its price, description and HSN code,
   // and prices it by size when the stock is counted in sq ft / sq m.
   const selectInventoryItem = (index: number, name: string) => {
@@ -237,6 +247,7 @@ export const CreateQuotationDialog = ({
     const unit = inv.unit || 'pieces';
     const hsnCode = inv.hsnCode || items[index].hsnCode;
     updateItem(index, {
+      ...armedLine,
       itemName: inv.name,
       description: items[index].description || inv.description || '',
       hsnCode,
@@ -318,6 +329,7 @@ export const CreateQuotationDialog = ({
             length: p.length,
             width: p.width,
             tax_rate: p.gstRate,
+            ...(l.productRateId ? { productRateId: l.productRateId } : {}),
             ...(p.dimensionUnit ? { dimension_unit: p.dimensionUnit } : {})
           };
         }),
@@ -517,7 +529,7 @@ export const CreateQuotationDialog = ({
                           id={`quote-item-${item.key}`}
                           value={item.itemName}
                           onChange={(e) => {
-                            updateItem(index, { itemName: e.target.value });
+                            updateItem(index, { ...disarmedLine, itemName: e.target.value });
                             setOpenItemSuggestion(index);
                           }}
                           onFocus={() => setOpenItemSuggestion(index)}
@@ -556,7 +568,7 @@ export const CreateQuotationDialog = ({
                     </div>
                   </div>
 
-                  <LinePricingFields line={item} idPrefix={`quote-${item.key}`} onChange={(patch) => updateItem(index, patch)} />
+                  <LinePricingFields line={item} idPrefix={`quote-${item.key}`} onChange={(patch) => updateItem(index, "unitPrice" in patch ? { ...patch, ...disarmedLine } : patch)} />
 
                   {items.length > 1 && (
                     <Button

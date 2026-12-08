@@ -32,6 +32,7 @@ const { orgScope, orgMemberIds } = require('../utils/accessScope');
 const { jobScope } = require('../utils/jobAccess');
 const approvalRules = require('../utils/invoiceApproval');
 const { invoiceReadScope } = require('../utils/invoiceScope');
+const { shareUrl } = require('../utils/invoiceShare');
 const { billingHoldProblem } = require('../utils/jobBillingHold');
 const { sendWhatsAppMessage, buildTemplateVariables } = require('../utils/metaWhatsApp');
 
@@ -1522,6 +1523,35 @@ router.get('/:id/pdf', protect, async (req, res) => {
   }
 });
 
+// @route   POST /api/invoices/:id/share-link
+// @desc    A link that opens this one invoice's PDF without an ERP login (for Share / copy link).
+//          Unpaid and partly paid bills are exactly what gets shared, so any issued bill qualifies;
+//          a draft (no official number yet) and a cancelled bill do not.
+// @access  Private ("Invoicing: Download PDF")
+router.post('/:id/share-link', protect, async (req, res) => {
+  try {
+    const pdfProblem = approvalRules.pdfAccessProblem(req.user);
+    if (pdfProblem) return res.status(pdfProblem.status).json(pdfProblem.body);
+    if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ status: 'error', message: 'Invoice not found' });
+    const invoice = await Invoice.findOne({ $and: [{ _id: req.params.id }, await invoiceReadScope(req.user), noGstVisibility(req.user)] }).select('invoiceNumber status');
+    if (!invoice) return res.status(404).json({ status: 'error', message: 'Invoice not found' });
+    if (invoice.status === 'draft') return res.status(409).json({ status: 'error', code: 'INVOICE_NOT_ISSUED', message: 'Issue the invoice before sharing it: a draft has no invoice number yet.' });
+    if (invoice.status === 'cancelled') return res.status(409).json({ status: 'error', code: 'INVOICE_CANCELLED', message: 'This invoice is cancelled and cannot be shared.' });
+    const company = await getCompanyInfo(req.user);
+    if (!company.isConfigured) return res.status(400).json({ status: 'error', message: company.error, code: 'COMPANY_NOT_CONFIGURED' });
+    const { url, expiresAt } = shareUrl(req, invoice._id);
+    ActivityLog.logActivity({
+      action: 'Invoice Share Link Created', description: `A share link for invoice ${invoice.invoiceNumber} was created`,
+      entityType: 'invoice', entityId: invoice._id, entityName: invoice.invoiceNumber,
+      performedBy: req.user._id, performedByName: req.user.fullName, actionType: 'send', severity: 'low', userId: req.user._id, dataScope: req.user.dataScope
+    }).catch((err) => console.error('Activity log (invoice share link) failed:', err.message));
+    res.json({ status: 'success', data: { url, expiresAt, invoiceNumber: invoice.invoiceNumber, fileName: `Invoice_${invoice.invoiceNumber}.pdf` } });
+  } catch (error) {
+    console.error('Invoice share link error:', error);
+    res.status(500).json({ status: 'error', message: 'Could not create the share link' });
+  }
+});
+
 // @route   POST /api/invoices/:id/send-email
 // @desc    Send invoice via email
 // @access  Private
@@ -1665,37 +1695,9 @@ router.post('/:id/send-whatsapp', protect, requirePermission('WhatsApp: Send Mes
       throw error;
     }
 
-    // Generate PDF and save to a temporary public URL so it can be offered as a linked variable
-    console.log('📱 Generating PDF for WhatsApp...');
-    const pdfBuffer = await PDFService.generateInvoicePDFFromHTML(invoice, companyInfoResult);
-
-    const fs = require('fs');
-    const path = require('path');
-    const publicDir = path.join(__dirname, '../../public/temp');
-
-    if (!fs.existsSync(publicDir)) {
-      fs.mkdirSync(publicDir, { recursive: true });
-    }
-
-    const fileName = `Invoice_${invoice.invoiceNumber}_${Date.now()}.pdf`;
-    const filePath = path.join(publicDir, fileName);
-    fs.writeFileSync(filePath, pdfBuffer);
-    console.log('📱 PDF saved to:', filePath);
-
-    const baseUrl = process.env.BASE_URL || `${req.protocol}://${req.get('host')}`;
-    const pdfUrl = `${baseUrl}/temp/${fileName}`;
-
-    // Schedule file deletion after 1 hour
-    setTimeout(() => {
-      try {
-        if (fs.existsSync(filePath)) {
-          fs.unlinkSync(filePath);
-          console.log('📱 Temporary PDF deleted:', fileName);
-        }
-      } catch (err) {
-        console.error('Error deleting temporary PDF:', err);
-      }
-    }, 60 * 60 * 1000); // 1 hour
+    // The message carries a signed link to this one invoice's PDF (utils/invoiceShare.js). It
+    // replaces the old public /temp file, whose name could be guessed and which vanished after an hour.
+    const { url: pdfUrl } = shareUrl(req, invoice._id);
 
     const contextData = {
       customerName: invoice.customerId?.name || invoice.customerName || '',

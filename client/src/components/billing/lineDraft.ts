@@ -29,6 +29,11 @@ export interface LineDraft {
    * sent in feet; the bill shows inches and sq in. Feet when absent.
    */
   dimensionUnit?: "ft" | "in";
+  /** Stock item picked for this line: its rate follows the quantity (billing/stockSlabRates.ts). */
+  autoPrice?: boolean;
+  /** Set when the rate came from a product's slabs; sent with the line so the server prices it. */
+  productRateId?: string;
+  quoteSig?: string;
 }
 
 export const DEFAULT_GST_RATE = "18";

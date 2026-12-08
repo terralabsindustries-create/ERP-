@@ -32,6 +32,7 @@ import {
   Mail,
   MessageSquare,
   Printer,
+  Share2,
   Edit,
   FileText,
   Calendar,
@@ -54,6 +55,7 @@ import { InvoicePaymentDialog, type RecordedPaymentReceipt } from "./InvoicePaym
 import { DocumentSavedDialog } from "@/components/documents/DocumentSavedDialog";
 import { GST_STATES } from "@/lib/gstStates";
 import { preparePrinting, printOutcomeMessage } from "@/lib/printPdf";
+import { shareInvoiceLink } from "@/lib/shareInvoice";
 import { getTemplateBodyText, getTemplateVariableNumbers } from "@/lib/whatsappTemplates";
 import { useToast } from "@/hooks/use-toast";
 import { EditInvoiceDialog } from "./EditInvoiceDialog";
@@ -293,6 +295,17 @@ export function ViewInvoiceDialog({ open, onOpenChange, invoice: listedInvoice, 
       pdfFailed(error, "Failed to download invoice PDF");
     } finally {
       setLoading(false);
+    }
+  };
+
+  // The invoice itself, as a link that opens its PDF (not the app): share sheet on a phone, else copied.
+  const handleShare = async () => {
+    try {
+      const link = await apiClient.createInvoiceShareLink(invoice._id || invoice.id);
+      const outcome = await shareInvoiceLink(link, { customerName: invoice.customerId?.name });
+      if (outcome === "copied") toast({ title: "Invoice link copied", description: `Paste it into WhatsApp, SMS or email. It opens ${invoice.invoiceNumber} as a PDF.` });
+    } catch (error) {
+      toast({ title: "Could not share", description: error instanceof Error ? error.message : undefined, variant: "destructive" });
     }
   };
 
@@ -774,6 +787,12 @@ export function ViewInvoiceDialog({ open, onOpenChange, invoice: listedInvoice, 
                 Download PDF
               </Button>
               </>)}
+              {canPdf && !["draft", "cancelled"].includes(invoice.status) && (
+                <Button variant="outline" onClick={handleShare} disabled={loading || printing} className="gap-2">
+                  <Share2 className="h-4 w-4" />
+                  Share
+                </Button>
+              )}
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button variant="outline" disabled={loading || printing} className="gap-2">

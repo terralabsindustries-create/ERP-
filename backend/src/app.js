@@ -134,6 +134,8 @@ app.use('/api', require('./middleware/requireSubscription').requireSubscription)
 app.use('/api/auth', require('./routes/auth'));
 app.use('/api/owner', require('./routes/owner'));
 app.use('/api/proof-share', require('./routes/proofShare'));
+// One invoice's PDF for the customer, by signed link (no login): see utils/invoiceShare.js.
+app.use('/api/invoice-share', require('./routes/invoiceShare'));
 
 guarded('/api/customers', require('./routes/customers'), {
   read: SALES_LOOKUPS,
@@ -195,7 +197,9 @@ guarded('/api/invoices', require('./routes/invoices'), {
     // Balance correction (amounts recorded outside payments); receipts go through /api/payments.
     { method: 'PATCH', path: /^\/[^/]+\/payment-status$/, allow: 'Invoicing: Correct Balance' },
     { method: 'POST', path: /^\/[^/]+\/send-email$/, allow: 'Invoicing: Send Email' },
-    { method: 'POST', path: /^\/[^/]+\/send-whatsapp$/, allow: 'WhatsApp: Send Messages' }
+    { method: 'POST', path: /^\/[^/]+\/send-whatsapp$/, allow: 'WhatsApp: Send Messages' },
+    // Sharing hands over the invoice PDF: the route itself requires "Invoicing: Download PDF".
+    { method: 'POST', path: /^\/[^/]+\/share-link$/, allow: 'Invoicing' }
   ]
 });
 // GST credit and debit notes against issued invoices (routes/creditNotes.js).

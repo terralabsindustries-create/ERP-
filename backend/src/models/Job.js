@@ -10,6 +10,9 @@ const jobComponentSchema = new mongoose.Schema({
 // Invoice item schema for new invoice items feature
 const invoiceItemSchema = new mongoose.Schema({
   itemName: { type: String, required: true, trim: true },
+  // Set when the rate came from a product's quantity slabs (Product Rates): how it was decided, kept as priced.
+  productRateId: { type: mongoose.Schema.Types.ObjectId, ref: 'ProductRate' },
+  pricingSnapshot: { type: mongoose.Schema.Types.Mixed },
   // A note for this item (finish, colour, instructions); it becomes the
   // line's description on the invoice raised from the job.
   description: { type: String, trim: true, default: '' },

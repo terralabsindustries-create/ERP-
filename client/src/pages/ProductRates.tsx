@@ -41,6 +41,14 @@ export default function ProductRates() {
   const [errors, setErrors] = useState<string[]>([]);
   const [customerHits, setCustomerHits] = useState<{ _id: string; name: string; phone?: string }[]>([]);
   const [customerFor, setCustomerFor] = useState<number | null>(null);
+  // Stock items a product can sell (paper, board, stickers…), for the "Sells stock item" link.
+  const [stockItems, setStockItems] = useState<{ _id: string; name: string; unit?: string; quantity?: number }[]>([]);
+  useEffect(() => {
+    apiClient.getInventory().then((r) => {
+      const rows = Array.isArray(r) ? r : ((r as { inventory?: unknown[] })?.inventory || []);
+      setStockItems((rows as { _id: string; name: string; unit?: string; quantity?: number; status?: string }[]).filter((i) => (i.status || "active") === "active"));
+    }).catch(() => undefined);
+  }, []);
   const customerSearchSeq = useRef(0);
 
   const load = useCallback(async () => {
@@ -212,6 +220,14 @@ export default function ProductRates() {
                 <div className="space-y-1"><Label htmlFor="pr-paper">Paper</Label><Input id="pr-paper" value={form.paperType || ""} onChange={(e) => update({ paperType: e.target.value })} disabled={!canEdit} /></div>
                 <div className="space-y-1"><Label htmlFor="pr-gsm">GSM</Label><Input id="pr-gsm" type="number" min="0" value={form.gsm ?? ""} onChange={(e) => update({ gsm: e.target.value })} disabled={!canEdit} /></div>
                 <div className="space-y-1"><Label htmlFor="pr-size">Print size</Label><Input id="pr-size" value={form.printSize || ""} onChange={(e) => update({ printSize: e.target.value })} disabled={!canEdit} /></div>
+                <div className="space-y-1 col-span-2 md:col-span-3">
+                  <Label htmlFor="pr-stock">Sells stock item</Label>
+                  <select id="pr-stock" className="flex h-10 w-full rounded-md border border-input bg-background px-3 text-sm" value={form.inventoryItemId || ""} onChange={(e) => update({ inventoryItemId: e.target.value || null })} disabled={!canEdit}>
+                    <option value="">— none (not linked to stock) —</option>
+                    {stockItems.map((i) => <option key={i._id} value={i._id}>{i.name}{i.unit ? ` · ${i.unit}` : ""}</option>)}
+                  </select>
+                  <p className="text-xs text-muted-foreground">Link a paper to its stock item so quotations, jobs and invoices price it from the slabs below at the quantity entered. Stock still moves only when an invoice is saved.</p>
+                </div>
               </div>
 
               {form.rules.map((rule, ri) => (

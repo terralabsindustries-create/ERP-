@@ -9,6 +9,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useToast } from "@/hooks/use-toast";
+import { armedLine, disarmedLine, quotePatch, useStockSlabRates } from "@/components/billing/stockSlabRates";
 import { unitPriceForTotal } from "@/lib/lineTotal";
 import { EditableLineTotal } from "./EditableLineTotal";
 import { normalizePriority } from "@/lib/priority";
@@ -121,6 +122,11 @@ interface InvoiceItem {
   widthInput?: string;
   /** The line for the paper picked in the print specification (not saved). */
   fromPaper?: boolean;
+  /** A stock item was picked: the rate follows the quantity (billing/stockSlabRates.ts). Not saved. */
+  autoPrice?: boolean;
+  /** Set when the rate came from a product's quantity slabs: the server prices the line from it. */
+  productRateId?: string;
+  quoteSig?: string;
 }
 
 // Saved on the job as `printSpecs` (backend/src/models/Job.js)
@@ -334,6 +340,10 @@ export function CreateJobDialog({
       const newItems = [...prev.items];
       const wasPaper = newItems[index]?.fromPaper;
       newItems[index] = { ...newItems[index], [field]: value };
+      // A typed rate or a different name takes the line off automatic quantity pricing; a changed quantity on a
+      // product-priced line puts it back on, so the rate follows the quantity.
+      if (field === 'unitPrice' || field === 'itemName') Object.assign(newItems[index], disarmedLine);
+      else if (field === 'quantity' && newItems[index].productRateId) newItems[index].autoPrice = true;
       // Renaming the paper line makes it an ordinary line.
       if (wasPaper && field === 'itemName') newItems[index].fromPaper = false;
 
@@ -396,6 +406,7 @@ export function CreateJobDialog({
       const isAreaUnit = AREA_UNITS.includes(invUnit);
       newItems[index] = priceJobItem({
         ...newItems[index],
+        ...armedLine,
         itemName: invItem.name,
         unitPrice: sellingRate(invItem),
         hsnCode: invItem.hsnCode || undefined,
@@ -709,6 +720,8 @@ export function CreateJobDialog({
           lengthInput: undefined,
           widthInput: undefined,
           fromPaper: undefined,
+          autoPrice: undefined,
+          quoteSig: undefined,
           itemName: item.itemName.trim(),
           description: (item.description || '').trim()
         })),
@@ -814,6 +827,15 @@ export function CreateJobDialog({
 
   // Paper from inventory: picking one and entering the sheets puts the paper
   // on the items at its selling rate per sheet (lib/paperStock.ts).
+  // Stock items on the ticket are priced by their quantity slabs (server: /inventory/quote).
+  useStockSlabRates({
+    lines: formData.items,
+    stockItems: inventoryItems,
+    customerId: formData.customerId || undefined,
+    onQuote: (index, quote, sig) => setFormData(prev => ({ ...prev, items: prev.items.map((it, i) => (i === index ? priceJobItem({ ...it, ...quotePatch(quote, sig) }) : it)) })),
+    onError: (_index, message) => toast({ title: "No rate for this quantity", description: message, variant: "destructive" })
+  });
+
   const papers = paperStock(inventoryItems);
   const pickedPaper = stockItemNamed(papers, formData.printSpecs.paperType);
   const paperLine = formData.items.find((i) => i.fromPaper);
@@ -821,7 +843,9 @@ export function CreateJobDialog({
     setFormData(prev => {
       const paper = stockItemNamed(paperStock(inventoryItems), paperType);
       const sheets = Number(sheetsText) || 0;
-      const items = withPaperLine(prev.items, paper, paper ? sheets : 0, (p) => sellingRate(p), blankItem).map((i) => (i.fromPaper ? priceJobItem(i) : i));
+      // A newly picked paper starts on automatic quantity pricing; the same paper keeps whatever the line had.
+      const samePaper = !!paper && prev.items.find((i) => i.fromPaper)?.itemName === paper.name;
+      const items = withPaperLine(prev.items, paper, paper ? sheets : 0, (p) => sellingRate(p), blankItem).map((i) => (i.fromPaper ? priceJobItem(samePaper ? { ...i, autoPrice: i.autoPrice ?? false, ...(i.productRateId ? { autoPrice: true } : {}) } : { ...i, ...armedLine }) : i));
       return { ...prev, items, printSpecs: { ...prev.printSpecs, paperType, sheets: sheetsText } };
     });
 

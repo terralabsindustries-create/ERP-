@@ -20,6 +20,7 @@ import { LinePricingFields } from "@/components/billing/LinePricingFields";
 import { DEFAULT_GST_RATE, draftTotals, gstRateProblem, lineDraftFromJobItem, lineInput, lineProblem, newLineDraft, type LineDraft } from "@/components/billing/lineDraft";
 import { useHsnGstRates, pickedGstRate } from "@/components/billing/useHsnGstRates";
 import { StockAvailability } from "@/components/billing/StockAvailability";
+import { armedLine, disarmedLine, quotePatch, useStockSlabRates } from "@/components/billing/stockSlabRates";
 import { sellingRate, stockItemNamed, stockNeeded, unitText, type StockItem } from "@/components/billing/stock";
 import { isAreaUnit } from "@/lib/billing";
 import { localDate } from "@/lib/format";
@@ -261,6 +262,15 @@ export function AdvancedCreateInvoiceDialog({
     }));
   };
 
+  // A stock item picked for a line is priced by its quantity slabs (server: /inventory/quote).
+  useStockSlabRates({
+    lines: formData.items,
+    stockItems: inventoryItems,
+    customerId: formData.customerId || undefined,
+    onQuote: (index, quote, sig) => updateItem(index, quotePatch(quote, sig, true)),
+    onError: (_index, message) => toast({ title: "No rate for this quantity", description: message, variant: "destructive" })
+  });
+
   // The same arithmetic as the server (lib/billing.ts ↔ backend utils/billing.js):
   // lines, plus the design charge, less the discount, plus GST at each rate.
   const calculateTotals = () =>
@@ -317,7 +327,7 @@ export function AdvancedCreateInvoiceDialog({
         ...(additional && formData.jobId ? { allowAdditionalInvoice: true } : {}),
         invoiceDate: formData.invoiceDate,
         ...(formData.dueDate ? { dueDate: formData.dueDate } : {}),
-        items: formData.items.map((l) => ({ itemName: l.itemName.trim(), description: l.description.trim(), hsnCode: l.hsnCode.trim(), ...lineInput(l) })),
+        items: formData.items.map((l) => ({ itemName: l.itemName.trim(), description: l.description.trim(), hsnCode: l.hsnCode.trim(), ...lineInput(l), ...(l.productRateId ? { productRateId: l.productRateId } : {}) })),
         designCharge: Number(formData.designCharge) || 0,
         designChargeGstRate: Number(formData.designChargeGstRate) || 0,
         discountAmount: Number(formData.discountAmount) || 0,
@@ -569,6 +579,7 @@ export function AdvancedCreateInvoiceDialog({
                           const invUnit = selectedItem.unit || 'pieces';
                           const hsnCode = selectedItem.hsnCode || item.hsnCode;
                           updateItem(index, {
+                            ...armedLine,
                             itemName: selectedItem.name,
                             unitPrice: String(sellingRate(selectedItem)),
                             description: item.description || selectedItem.description || '',
@@ -598,7 +609,7 @@ export function AdvancedCreateInvoiceDialog({
                           id={`inv-item-${item.key}`}
                           value={item.itemName}
                           onChange={(e) => {
-                            updateItem(index, { itemName: e.target.value });
+                            updateItem(index, { ...disarmedLine, itemName: e.target.value });
                             setShowSuggestions(prev => ({ ...prev, [index]: true }));
                           }}
                           onFocus={() => setShowSuggestions(prev => ({ ...prev, [index]: true }))}
@@ -639,7 +650,7 @@ export function AdvancedCreateInvoiceDialog({
                       <Trash2 className="h-4 w-4" />
                     </Button>
                   </div>
-                  <LinePricingFields line={item} idPrefix={`inv-${item.key}`} onChange={(patch) => updateItem(index, patch)} />
+                  <LinePricingFields line={item} idPrefix={`inv-${item.key}`} onChange={(patch) => updateItem(index, "unitPrice" in patch ? { ...patch, ...disarmedLine } : patch)} />
                   {(() => {
                     const stock = stockItemNamed(inventoryItems, item.itemName);
                     return stock ? <StockAvailability item={stock} needed={neededForStock(stock)} blocking /> : null;
