@@ -1,4 +1,4 @@
-import { Navigate } from "react-router-dom";
+import { Navigate, useLocation } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
 import { Button } from "@/components/ui/button";
 import Subscription from "@/pages/Subscription";
@@ -11,6 +11,7 @@ interface ProtectedRouteProps {
 
 export function ProtectedRoute({ children }: ProtectedRouteProps) {
   const { user, loading, signOut, sessionCheckError, retrySessionCheck, forgetSession } = useAuth();
+  const location = useLocation();
 
   if (loading) {
     return (
@@ -35,7 +36,11 @@ export function ProtectedRoute({ children }: ProtectedRouteProps) {
     return <Navigate to="/auth" replace />;
   }
 
-  if (PLANS_ENABLED && user.subscription?.isActive === false) {
+  if (user.isCarbonOwner && location.pathname !== "/carbon-owner") {
+    return <Navigate to="/carbon-owner" replace />;
+  }
+
+  if (PLANS_ENABLED && !user.isCarbonOwner && user.subscription?.isActive === false) {
     return (
       <div className="min-h-screen bg-background">
         <header className="flex items-center justify-between border-b px-6 py-4">

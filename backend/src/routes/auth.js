@@ -4,6 +4,7 @@ const { validate } = require('../middleware/validate');
 const User = require('../models/User');
 const OTP = require('../models/OTP');
 const { protect, sendTokenResponse } = require('../middleware/auth');
+const { isCarbonOwner } = require('../utils/carbonOwner');
 const { attachEntitlement } = require('../services/subscriptionService');
 const crypto = require('crypto');
 const { generateOTP, hashOTP, verifyOTP, getOTPEmailTemplate, getPasswordResetEmailTemplate } = require('../utils/otpUtils');
@@ -434,7 +435,7 @@ router.post('/invitation/:token/accept', [
     // one-time link and just chose the password, so making them retype it adds
     // nothing — and the token replaces whatever session the browser held.
     await user.updateLastLogin();
-    await markPresentOnLogin(user);
+    if (!isCarbonOwner(user)) await markPresentOnLogin(user);
     await attachEntitlement(user);
     sendTokenResponse(user, 200, res, 'Your password has been set.');
 
@@ -628,7 +629,7 @@ router.get('/me', protect, async (req, res) => {
   try {
     // A session can outlast the day it started on, so opening the app on a
     // new day counts as that day's sign-in.
-    await markPresentOnLogin(req.user);
+    if (!isCarbonOwner(req.user)) await markPresentOnLogin(req.user);
     await attachEntitlement(req.user);
     res.status(200).json({
       status: 'success',
@@ -650,7 +651,7 @@ router.get('/me', protect, async (req, res) => {
 // @access  Private
 router.post('/logout', protect, async (req, res) => {
   try {
-    await markCheckOutOnLogout(req.user);
+    if (!isCarbonOwner(req.user)) await markCheckOutOnLogout(req.user);
     res.cookie('token', 'none', {
       expires: new Date(Date.now() + 10 * 1000),
       httpOnly: true

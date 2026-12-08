@@ -130,6 +130,7 @@ const App = () => (
               <Route path="/data-security-policy" element={<Page><DataPolicy /></Page>} />
               {/* Customer-facing portal: opened with a personal link, no staff login */}
               <Route path="/customer-portal/:token" element={<Page><CustomerPortal /></Page>} />
+              <Route path="/carbon-owner" element={<ProtectedRoute><Page><CarbonOwner /></Page></ProtectedRoute>} />
               <Route
                 path="/*"
                 element={
@@ -192,7 +193,6 @@ const App = () => (
                         <Route path="/settings" element={<PermissionRoute permission="Settings"><Settings /></PermissionRoute>} />
                         <Route path="/activity-log" element={<PermissionRoute permission="Activity Log"><ActivityLog /></PermissionRoute>} />
                         <Route path="/users" element={<PermissionRoute permission="User Management"><UserManagement /></PermissionRoute>} />
-                        <Route path="/carbon-owner" element={<CarbonOwner />} />
                         {/* The old address of User Management */}
                         <Route path="/create-login" element={<Navigate to="/users" replace />} />
                         <Route path="/hidden-create-login" element={<Navigate to="/users" replace />} />

@@ -57,7 +57,7 @@ async function loadPlatform(now = Date.now()) {
 
   const [users, purchases, audit] = await Promise.all([
     User.find({}).select('_id fullName email phone companyName role dataScope status isActive lastLogin lastSeenAt createdAt subscription').lean(),
-    SubscriptionPurchase.find({ status: 'paid' }).select('workspaceKey paidAt months packId status').lean(),
+    SubscriptionPurchase.find({ status: 'paid' }).select('workspaceKey paidAt months packId status amountPaise refundedPaise').lean(),
     ActivityLog.aggregate([
       { $match: { createdAt: { $gte: new Date(since30) } } },
       { $group: {
@@ -120,7 +120,7 @@ async function loadPlatform(now = Date.now()) {
     for (const u of members) allUsers.push({ user: u, business });
   }
 
-  return { now, since1, since7, since30, businesses, allUsers, auditByTenant, excludedTenants };
+  return { now, since1, since7, since30, businesses, allUsers, auditByTenant, excludedTenants, purchases };
 }
 
 const publicUser = (u, business) => ({
@@ -161,52 +161,74 @@ const parseDate = (value, endOfDay = false) => {
 async function overview(now = Date.now()) {
   const p = await loadPlatform(now);
   const { businesses, allUsers } = p;
-  const sub = (s) => businesses.filter((b) => b.subscription.status === s).length;
-  const newBiz = (days) => businesses.filter((b) => ts(b.createdAt) >= now - days * DAY).length;
-  const actionTotals = businesses.reduce((t, b) => ({ d1: t.d1 + (p.auditByTenant.get(b.id)?.actions1d || 0), d7: t.d7 + b.actions7d, d30: t.d30 + b.actions30d }), { d1: 0, d7: 0, d30: 0 });
-
-  const recentAudit = await ActivityLog.find({ tenantId: { $nin: p.excludedTenants } }).sort({ createdAt: -1 }).limit(10)
-    .select('createdAt action description entityType actionType severity performedByName tenantId dataScope userId').lean();
-  const byId = new Map(businesses.map((b) => [b.id, b]));
+  const istMonth = (value) => {
+    const d = new Date(new Date(value).getTime() + 330 * 60000);
+    return { year: d.getUTCFullYear(), month: d.getUTCMonth() + 1 };
+  };
+  const current = istMonth(now);
+  const monthIndex = (year, month) => year * 12 + month - 1;
+  const currentIndex = monthIndex(current.year, current.month);
+  const monthly = Array.from({ length: 12 }, (_, i) => {
+    const index = currentIndex - 11 + i;
+    const year = Math.floor(index / 12);
+    const month = index % 12 + 1;
+    return { period: `${year}-${String(month).padStart(2, '0')}`, purchases: 0, revenuePaise: 0 };
+  });
+  const yearly = Array.from({ length: 3 }, (_, i) => ({ year: current.year - 2 + i, purchases: 0, revenuePaise: 0 }));
+  const validWorkspaces = new Set(businesses.flatMap((b) => [`scope:${b.id}`, `user:${b.id}`]));
+  const paidPurchases = p.purchases.filter((purchase) => validWorkspaces.has(purchase.workspaceKey) && ts(purchase.paidAt));
+  const payingWorkspaces = new Set();
+  const packs = { monthly: 0, quarterly: 0, halfYearly: 0, yearly: 0, other: 0 };
+  let revenueAllTimePaise = 0;
+  for (const purchase of paidPurchases) {
+    payingWorkspaces.add(purchase.workspaceKey);
+    const amount = Math.max(0, Number(purchase.amountPaise || 0) - Number(purchase.refundedPaise || 0));
+    revenueAllTimePaise += amount;
+    const { year, month } = istMonth(purchase.paidAt);
+    const index = monthIndex(year, month);
+    if (index >= currentIndex - 11 && index <= currentIndex) {
+      const bucket = monthly[index - (currentIndex - 11)];
+      bucket.purchases += 1;
+      bucket.revenuePaise += amount;
+    }
+    const yearBucket = yearly.find((bucket) => bucket.year === year);
+    if (yearBucket) { yearBucket.purchases += 1; yearBucket.revenuePaise += amount; }
+    const pack = Number(purchase.months) === 1 ? 'monthly' : Number(purchase.months) === 3 ? 'quarterly' : Number(purchase.months) === 6 ? 'halfYearly' : Number(purchase.months) === 12 ? 'yearly' : 'other';
+    packs[pack] += 1;
+  }
+  const currentMonth = monthly[11];
+  const currentYear = yearly[2];
 
   return {
     generatedAt: new Date(now).toISOString(),
     definitions: {
-      business: 'One workspace (a business and all of its logins). Platform-owner-only workspaces are excluded.',
-      enabledUser: 'A login that has finished setup (not invited) and has not been disabled by its admin.',
-      activeUser: 'An enabled user whose latest sign-in or authenticated app request falls inside the period.',
-      activeBusiness: 'A business with at least one active user in the period.',
-      auditAction: 'One recorded event in the audit log (a create, update, approval, etc.).',
-      usage: 'App use is a heartbeat written by authenticated requests (at most every 5 minutes); only the latest time per user is kept.',
-      subscription: 'Resolved with the same rule the app enforces: running paid purchases first, otherwise the admin trial/plan.'
+      activeUser: 'An enabled ERP login whose latest sign-in or authenticated app request was in the period. Carbon owner logins are excluded.',
+      paidSubscriber: 'A business with a currently active paid Carbon plan. A business buys one plan for all its users.',
+      purchase: 'A captured subscription purchase that has not been fully refunded or lost in a dispute.',
+      revenue: 'Net captured subscription amount after partial refunds, in INR. Purchase month and year use India time.'
     },
     totals: {
       businesses: businesses.length,
-      activeBusinesses7d: businesses.filter((b) => b.activeUsers7d > 0).length,
-      activeBusinesses30d: businesses.filter((b) => b.activeUsers30d > 0).length,
       users: allUsers.length,
       enabledUsers: businesses.reduce((n, b) => n + b.enabledUsers, 0),
-      invitedUsers: businesses.reduce((n, b) => n + b.invitedUsers, 0),
-      disabledUsers: businesses.reduce((n, b) => n + b.disabledUsers, 0),
       activeUsers7d: businesses.reduce((n, b) => n + b.activeUsers7d, 0),
       activeUsers30d: businesses.reduce((n, b) => n + b.activeUsers30d, 0),
-      actions1d: actionTotals.d1,
-      actions7d: actionTotals.d7,
-      actions30d: actionTotals.d30,
-      newBusinesses7d: newBiz(7),
-      newBusinesses30d: newBiz(30)
+      activeBusinesses30d: businesses.filter((b) => b.activeUsers30d > 0).length
     },
     subscriptions: {
-      paid: sub('paid'), trial: sub('trial'), legacy: sub('legacy'), expired: sub('expired'),
-      expiringSoon: businesses.filter((b) => b.subscription.expiringSoon).length,
-      expiringSoonDays: EXPIRING_SOON_DAYS
-    },
-    recentSignups: businesses.slice().sort((a, b) => ts(b.createdAt) - ts(a.createdAt)).slice(0, 8)
-      .map((b) => ({ id: b.id, name: b.name, ownerEmail: b.ownerEmail, plan: b.plan, status: b.subscription.status, createdAt: b.createdAt })),
-    recentAudit: recentAudit.map((e) => {
-      const key = e.tenantId || e.dataScope || String(e.userId);
-      return auditEvent(e, byId.get(key));
-    })
+      payingBusinesses: businesses.filter((b) => b.subscription.status === 'paid').length,
+      everPurchasedBusinesses: payingWorkspaces.size,
+      trialBusinesses: businesses.filter((b) => b.subscription.status === 'trial').length,
+      purchasesAllTime: paidPurchases.length,
+      purchasesThisMonth: currentMonth.purchases,
+      purchasesThisYear: currentYear.purchases,
+      revenueThisMonthPaise: currentMonth.revenuePaise,
+      revenueThisYearPaise: currentYear.revenuePaise,
+      revenueAllTimePaise,
+      packs,
+      monthly,
+      yearly
+    }
   };
 }
 

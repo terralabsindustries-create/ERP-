@@ -189,6 +189,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
    * in step or the UI will offer buttons the API rejects.
    */
   const hasPermission = useCallback((permission: string): boolean => {
+    if (user?.isCarbonOwner) return false;
     // Admin has full access to everything
     if (user?.role === 'admin') {
       return true;

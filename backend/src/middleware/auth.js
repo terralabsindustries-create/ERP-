@@ -1,5 +1,13 @@
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
+const { isCarbonOwner } = require('../utils/carbonOwner');
+
+const ownerMayAccess = (req) => /^\/api\/(owner|auth)(\/|$)/.test(req.originalUrl.split('?')[0]);
+const rejectOwnerErpAccess = (req, res, user) => {
+  if (!isCarbonOwner(user) || ownerMayAccess(req)) return false;
+  res.status(403).json({ status: 'error', code: 'OWNER_ANALYTICS_ONLY', message: 'The Carbon owner login can only view platform analytics.' });
+  return true;
+};
 
 /*
   The key every session token is signed with. In production it must come from
@@ -16,7 +24,7 @@ const jwtSecret = () => process.env.JWT_SECRET || DEV_SECRET;
 const protect = async (req, res, next) => {
   // Already authenticated earlier in this request (the module guards in app.js
   // run protect before the router's own protect).
-  if (req.user) return next();
+  if (req.user) return rejectOwnerErpAccess(req, res, req.user) ? undefined : next();
 
   try {
     let token;
@@ -59,6 +67,8 @@ const protect = async (req, res, next) => {
         message: 'Account setup is not complete.'
       });
     }
+
+    if (rejectOwnerErpAccess(req, res, user)) return;
 
     // Add user to request object
     req.user = user;
