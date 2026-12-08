@@ -19,7 +19,6 @@ const handle = (fn) => async (req, res) => {
     if (data === null) return res.status(404).json({ status: 'error', message: 'Not found.' });
     return res.json({ status: 'success', data });
   } catch (error) {
-    if (error instanceof owner.QueryError) return res.status(error.status).json({ status: 'error', message: error.message });
     console.error('Carbon owner API error:', req.path, error);
     return res.status(500).json({ status: 'error', message: 'Could not load platform data.' });
   }

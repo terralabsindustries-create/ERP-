@@ -90,10 +90,11 @@ CARBON_OWNER_USER_IDS=64f000000000000000000001,64f000000000000000000002
 
 Use the MongoDB `_id` of an existing Carbon login. Add this variable to the
 deployed API environment and restart the API. Without it, no account has
-platform access. The read-only `GET /api/owner/overview` endpoint returns
-business, user, seven/thirty day usage, and audit-action counts. Business
-admins do not inherit platform access. Request tracking starts when this
-version of the backend is deployed; older usage is inferred from last login.
+platform access. The read-only `GET /api/owner/overview` endpoint returns only
+aggregate ERP usage, active paid subscribers, and monthly/yearly subscription
+purchases and revenue. Owner logins cannot use ERP APIs. Business admins do
+not inherit platform access. Request tracking starts when this version of the
+backend is deployed; older usage is inferred from last login.
 
 ### Authentication Endpoints
 

@@ -607,7 +607,7 @@ router.post('/login', loginRateLimit, loginValidation, validate, async (req, res
     // Update last login
     await user.updateLastLogin();
     // Signing in marks the linked employee present for the day.
-    await markPresentOnLogin(user);
+    if (!isCarbonOwner(user)) await markPresentOnLogin(user);
     
     // Generate token and send response
     await attachEntitlement(user);
