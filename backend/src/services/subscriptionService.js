@@ -76,13 +76,12 @@ const foldPaid = (purchases) => {
   return { start, end, last };
 };
 
-const resolveEntitlement = async (user, now = new Date()) => {
-  const key = workspaceKeyFor(user);
-  // Both lookups are independent; one round trip instead of two.
-  const [purchases, admins] = await Promise.all([
-    SubscriptionPurchase.find({ workspaceKey: key, status: 'paid' }).select('status paidAt months packId').lean(),
-    User.find(user.dataScope ? { dataScope: user.dataScope, role: 'admin' } : { _id: user._id }).select('subscription').lean()
-  ]);
+/**
+ * The pure rule: paid access from settled purchases if it is still running,
+ * otherwise the trial / earlier plan held by the business's admin(s).
+ * `purchases` are the business's paid purchases, `admins` its admin users.
+ */
+const entitlementFrom = (purchases, admins, now = new Date()) => {
   const { start, end, last } = foldPaid(purchases);
   if (end && end > now) {
     return { isActive: true, status: 'paid', plan: 'prepaid', packId: last.packId, months: last.months, startDate: start, endDate: end, autoRenew: false };
@@ -97,6 +96,16 @@ const resolveEntitlement = async (user, now = new Date()) => {
     return { isActive: true, status: best.plan === 'free' || !best.plan ? 'trial' : 'legacy', plan: best.plan || 'free', startDate: best.startDate, endDate: best.endDate, autoRenew: false };
   }
   return { isActive: false, status: 'expired', plan: end ? 'prepaid' : null, startDate: start, endDate: end, autoRenew: false };
+};
+
+const resolveEntitlement = async (user, now = new Date()) => {
+  const key = workspaceKeyFor(user);
+  // Both lookups are independent; one round trip instead of two.
+  const [purchases, admins] = await Promise.all([
+    SubscriptionPurchase.find({ workspaceKey: key, status: 'paid' }).select('status paidAt months packId').lean(),
+    User.find(user.dataScope ? { dataScope: user.dataScope, role: 'admin' } : { _id: user._id }).select('subscription').lean()
+  ]);
+  return entitlementFrom(purchases, admins, now);
 };
 
 /*
@@ -437,7 +446,7 @@ const applyWebhookEventUnsafe = async (event, eventId) => {
 };
 
 module.exports = {
-  PurchaseError, workspaceKeyFor, publicPurchase, getEntitlement, attachEntitlement, invalidateEntitlements, foldPaid,
+  PurchaseError, workspaceKeyFor, publicPurchase, getEntitlement, entitlementFrom, attachEntitlement, invalidateEntitlements, foldPaid,
   createOrder, verifyCheckout, syncPurchase, reconcileOpenPurchases, markCancelled, settlePayment,
   applyWebhookEvent, verifyCheckoutSignature, verifyWebhookSignature
 };

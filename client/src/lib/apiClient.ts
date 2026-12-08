@@ -25,6 +25,48 @@ export const BASE_URL: string =
 // The server makes a PDF in well under a second; this is only for a stalled connection.
 const PDF_TIMEOUT_MS = 45_000;
 
+export type OwnerListParams = Record<string, string | number | undefined>;
+export interface OwnerPage<T> { items: T[]; pagination: { page: number; limit: number; total: number; pages: number } }
+export type OwnerSubscriptionStatus = 'paid' | 'trial' | 'legacy' | 'expired';
+export interface OwnerSubscription {
+  status: OwnerSubscriptionStatus; isActive: boolean; plan: string; months: number | null;
+  startDate: string | null; endDate: string | null; daysLeft: number | null; expiringSoon: boolean;
+}
+export interface OwnerBusiness {
+  id: string; name: string; ownerName: string | null; ownerEmail: string | null; plan: string; subscription: OwnerSubscription;
+  users: number; enabledUsers: number; invitedUsers: number; disabledUsers: number;
+  activeUsers7d: number; activeUsers30d: number; actions7d: number; actions30d: number;
+  lastActivityAt: string | null; createdAt: string | null;
+}
+export interface OwnerUser {
+  id: string; fullName: string; email: string; role: string; status: 'active' | 'invited' | 'disabled';
+  lastSignInAt: string | null; lastUsedAt: string | null; lastActiveAt: string | null; createdAt: string;
+  business: { id: string; name: string }; event?: 'app_use' | 'sign_in';
+}
+export interface OwnerAuditEvent {
+  id: string; createdAt: string; business: { id: string | null; name: string }; actor: string | null;
+  action: string; description: string; entityType: string; actionType: string; severity: 'low' | 'medium' | 'high' | 'critical';
+}
+export interface OwnerSubscriptionSummary { paid: number; trial: number; legacy: number; expired: number; expiringSoon: number; expiringSoonDays: number }
+export type OwnerSubscriptionRow = OwnerSubscription & { id: string; name: string; ownerEmail: string | null; users: number };
+export interface OwnerOverview {
+  generatedAt: string;
+  definitions: Record<'business' | 'enabledUser' | 'activeUser' | 'activeBusiness' | 'auditAction' | 'usage' | 'subscription', string>;
+  totals: {
+    businesses: number; activeBusinesses7d: number; activeBusinesses30d: number; users: number; enabledUsers: number; invitedUsers: number;
+    disabledUsers: number; activeUsers7d: number; activeUsers30d: number; actions1d: number; actions7d: number; actions30d: number;
+    newBusinesses7d: number; newBusinesses30d: number;
+  };
+  subscriptions: OwnerSubscriptionSummary;
+  recentSignups: { id: string; name: string; ownerEmail: string | null; plan: string; status: OwnerSubscriptionStatus; createdAt: string | null }[];
+  recentAudit: OwnerAuditEvent[];
+}
+export interface OwnerBusinessDetail {
+  business: OwnerBusiness; usersByRole: Record<string, number>; users: OwnerUser[];
+  purchases: { id: string; packId: string; months: number; amountPaise: number; currency: string; status: string; paidAt: string | null; createdAt: string; refundedPaise: number; disputeStatus: string }[];
+  topEntities30d: { entityType: string; count: number }[]; recentAudit: OwnerAuditEvent[];
+}
+
 interface ApiResponse<T = any> {
   status: 'success' | 'error';
   message?: string;
@@ -1749,13 +1791,24 @@ class ApiClient {
     return this.get('/users/stats/summary');
   }
 
-  async getCarbonOwnerOverview() {
-    return this.get<{
-      generatedAt: string;
-      definitions: { active: string; actions: string };
-      totals: { businesses: number; users: number; enabledUsers: number; activeUsers7d: number; activeUsers30d: number; activeBusinesses30d: number; actions30d: number };
-      businesses: { id: string; name: string; ownerEmail: string | null; plan: string; users: number; enabledUsers: number; activeUsers7d: number; activeUsers30d: number; actions30d: number; lastUsedAt: string | null; createdAt: string | null }[];
-    }>('/owner/overview');
+  // Carbon platform owner (backend/src/routes/owner.js): read-only, cross-business, owner login only.
+  async getOwnerOverview() {
+    return this.get<OwnerOverview>('/owner/overview');
+  }
+  async getOwnerBusinesses(params: OwnerListParams) {
+    return this.get<OwnerPage<OwnerBusiness> & { filters: { plans: string[] } }>('/owner/businesses', params);
+  }
+  async getOwnerBusiness(id: string) {
+    return this.get<OwnerBusinessDetail>(`/owner/businesses/${encodeURIComponent(id)}`);
+  }
+  async getOwnerUsers(params: OwnerListParams) {
+    return this.get<OwnerPage<OwnerUser>>('/owner/users', params);
+  }
+  async getOwnerSubscriptions(params: OwnerListParams) {
+    return this.get<OwnerPage<OwnerSubscriptionRow> & { summary: OwnerSubscriptionSummary }>('/owner/subscriptions', params);
+  }
+  async getOwnerActivity(params: OwnerListParams) {
+    return this.get<OwnerPage<OwnerAuditEvent | OwnerUser> & { kind: 'audit' | 'usage'; range: { from: string; to: string }; daily?: { date: string; actions: number; people: number }[] }>('/owner/activity', params);
   }
 
   // Roles: named permission sets (backend/src/routes/accessRoles.js)

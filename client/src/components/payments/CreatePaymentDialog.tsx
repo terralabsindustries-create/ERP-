@@ -30,8 +30,6 @@ interface InvoiceOption {
   outstandingAmount?: number;
   balanceAmount: number;
   dueDate?: string;
-  /** Why the bill cannot take a payment yet (not approved). */
-  paymentBlocked?: string;
 }
 
 const dueOf = (i: InvoiceOption) => i.outstandingAmount ?? i.balanceAmount ?? 0;
@@ -197,8 +195,8 @@ export function CreatePaymentDialog({ open, onOpenChange, onPaymentCreated }: Cr
               <SelectContent>
                 <SelectItem value={NO_INVOICE}>No invoice (advance — allocate it later)</SelectItem>
                 {invoices.map((i) => (
-                  <SelectItem key={i._id} value={i._id} disabled={!!i.paymentBlocked} textValue={`${i.invoiceNumber} — ${formatINR(dueOf(i))} due`}>
-                    {i.invoiceNumber} — {formatINR(dueOf(i))} due{i.paymentBlocked ? ` (${i.paymentBlocked})` : ""}
+                  <SelectItem key={i._id} value={i._id} textValue={`${i.invoiceNumber} — ${formatINR(dueOf(i))} due`}>
+                    {i.invoiceNumber} — {formatINR(dueOf(i))} due
                   </SelectItem>
                 ))}
               </SelectContent>

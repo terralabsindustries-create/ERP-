@@ -14,7 +14,6 @@ interface InvoiceOption {
   invoiceNumber: string;
   balanceAmount: number;
   outstandingAmount?: number;
-  paymentBlocked?: string;
   totalAmount?: number;
   dueDate?: string;
 }
@@ -26,8 +25,6 @@ interface Row {
   /** Most this payment can put on the invoice: its balance plus what this payment already pays it. */
   max: number;
   current: number;
-  /** Why the bill takes no money yet (not approved). */
-  blocked?: string;
 }
 
 const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
@@ -90,7 +87,7 @@ export function ApplyPaymentDialog({ payment, onClose, onApplied }: {
     }
     for (const inv of invoices) {
       if (current.has(inv._id)) continue;
-      list.push({ invoiceId: inv._id, invoiceNumber: inv.invoiceNumber, dueDate: inv.dueDate, current: 0, blocked: inv.paymentBlocked, max: inv.paymentBlocked ? 0 : round2(inv.outstandingAmount ?? inv.balanceAmount) });
+      list.push({ invoiceId: inv._id, invoiceNumber: inv.invoiceNumber, dueDate: inv.dueDate, current: 0, max: round2(inv.outstandingAmount ?? inv.balanceAmount) });
     }
     return list;
   }, [invoices, payment]);
@@ -176,7 +173,7 @@ export function ApplyPaymentDialog({ payment, onClose, onApplied }: {
                   <div className="min-w-0 flex-1">
                     <div className="truncate font-mono text-[13px] font-semibold text-primary">{r.invoiceNumber}</div>
                     <div className="text-xs text-muted-foreground">
-                      {r.blocked ? `Not payable yet — ${r.blocked}` : r.max > 0 ? `Up to ${formatINR(r.max)}` : "Settled"}
+                      {r.max > 0 ? `Up to ${formatINR(r.max)}` : "Settled"}
                       {r.dueDate ? ` · due ${fmtDate(r.dueDate)}` : ""}
                     </div>
                     {problem && <div className="text-xs text-destructive-strong">{problem}</div>}
@@ -191,7 +188,6 @@ export function ApplyPaymentDialog({ payment, onClose, onApplied }: {
                     value={amounts[r.invoiceId] ?? ""}
                     onChange={(e) => setAmounts((prev) => ({ ...prev, [r.invoiceId]: e.target.value }))}
                     placeholder="0.00"
-                    disabled={!!r.blocked}
                     aria-invalid={!!problem}
                   />
                 </div>
