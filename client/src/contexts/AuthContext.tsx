@@ -8,6 +8,7 @@ interface User {
   fullName: string;
   phone?: string;
   role: string;
+  isCarbonOwner?: boolean;
   companyName?: string;
   preferences: any;
   permissions?: string[]; // Array of permission strings

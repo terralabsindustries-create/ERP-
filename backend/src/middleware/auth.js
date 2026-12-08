@@ -62,6 +62,12 @@ const protect = async (req, res, next) => {
 
     // Add user to request object
     req.user = user;
+    // Count actual app use, including reads, without writing on every request.
+    const now = new Date();
+    if (!user.lastSeenAt || now - user.lastSeenAt > 5 * 60 * 1000) {
+      await User.updateOne({ _id: user._id, $or: [{ lastSeenAt: { $lt: new Date(now.getTime() - 5 * 60 * 1000) } }, { lastSeenAt: { $exists: false } }] }, { $set: { lastSeenAt: now } });
+      user.lastSeenAt = now;
+    }
     // Lets audit and transaction-failure records name the tenant and actor.
     Object.assign(require('../utils/auditContext').currentContext(), { dataScope: user.dataScope, userId: user._id });
     next();

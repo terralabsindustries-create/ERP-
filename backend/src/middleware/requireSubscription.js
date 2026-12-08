@@ -12,6 +12,7 @@ const ACCOUNT_ROUTES = new Set([
 const isOpenWithoutPlan = (req) => {
   const path = req.path;
   if (path === '/health' || path === '/email/test-public' || path.startsWith('/razorpay/')) return true;
+  if (path === '/owner/overview') return true; // This route has its own platform-owner check.
   if (path.startsWith('/proof-share/')) return true;
   if (path.startsWith('/whatsapp/webhook')) return true;
   if (path.startsWith('/portal/') && !path.startsWith('/portal/access')) return true;

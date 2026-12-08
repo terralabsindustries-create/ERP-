@@ -132,6 +132,7 @@ app.use('/api', (req, res, next) => {
 app.use('/api', require('./middleware/requireSubscription').requireSubscription);
 
 app.use('/api/auth', require('./routes/auth'));
+app.use('/api/owner', require('./routes/owner'));
 app.use('/api/proof-share', require('./routes/proofShare'));
 
 guarded('/api/customers', require('./routes/customers'), {

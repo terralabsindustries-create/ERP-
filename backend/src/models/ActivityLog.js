@@ -114,6 +114,7 @@ const activityLogSchema = new mongoose.Schema({
 // Indexes for efficient querying
 activityLogSchema.index({ userId: 1, createdAt: -1 });
 activityLogSchema.index({ dataScope: 1, createdAt: -1 });
+activityLogSchema.index({ createdAt: -1, tenantId: 1 });
 activityLogSchema.index({ entityType: 1, entityId: 1 });
 activityLogSchema.index({ performedBy: 1, createdAt: -1 });
 activityLogSchema.index({ actionType: 1, createdAt: -1 });

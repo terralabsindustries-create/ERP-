@@ -71,6 +71,7 @@ const PrintEstimator = lazy(() => import("./pages/PrintEstimator"));
 const CustomerPortal = lazy(() => import("./pages/CustomerPortal"));
 const TaskDetail = lazy(() => import("./pages/TaskDetail"));
 const TeamOverview = lazy(() => import("./pages/TeamOverview"));
+const CarbonOwner = lazy(() => import("./pages/CarbonOwner"));
 
 /*
   Shared data defaults. Data counts as fresh for 30 s, so moving between pages
@@ -191,6 +192,7 @@ const App = () => (
                         <Route path="/settings" element={<PermissionRoute permission="Settings"><Settings /></PermissionRoute>} />
                         <Route path="/activity-log" element={<PermissionRoute permission="Activity Log"><ActivityLog /></PermissionRoute>} />
                         <Route path="/users" element={<PermissionRoute permission="User Management"><UserManagement /></PermissionRoute>} />
+                        <Route path="/carbon-owner" element={<CarbonOwner />} />
                         {/* The old address of User Management */}
                         <Route path="/create-login" element={<Navigate to="/users" replace />} />
                         <Route path="/hidden-create-login" element={<Navigate to="/users" replace />} />

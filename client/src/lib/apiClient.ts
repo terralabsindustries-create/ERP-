@@ -1749,6 +1749,15 @@ class ApiClient {
     return this.get('/users/stats/summary');
   }
 
+  async getCarbonOwnerOverview() {
+    return this.get<{
+      generatedAt: string;
+      definitions: { active: string; actions: string };
+      totals: { businesses: number; users: number; enabledUsers: number; activeUsers7d: number; activeUsers30d: number; activeBusinesses30d: number; actions30d: number };
+      businesses: { id: string; name: string; ownerEmail: string | null; plan: string; users: number; enabledUsers: number; activeUsers7d: number; activeUsers30d: number; actions30d: number; lastUsedAt: string | null; createdAt: string | null }[];
+    }>('/owner/overview');
+  }
+
   // Roles: named permission sets (backend/src/routes/accessRoles.js)
   async getAccessRoles() {
     return this.get<unknown>('/access-roles');

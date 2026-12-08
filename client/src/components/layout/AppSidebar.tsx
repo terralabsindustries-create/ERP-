@@ -40,7 +40,7 @@ export function AppSidebar() {
         {NAVIGATION.map((group) => {
           const seesWholeTeam = user?.role === "admin" || user?.canViewAllData === true;
           const items = group.items.filter(
-            (item) => (!item.permission || (Array.isArray(item.permission) ? item.permission.some((p) => hasPermission(p)) : hasPermission(item.permission))) && (!item.orgViewOnly || seesWholeTeam)
+            (item) => (!item.ownerOnly || user?.isCarbonOwner === true) && (!item.permission || (Array.isArray(item.permission) ? item.permission.some((p) => hasPermission(p)) : hasPermission(item.permission))) && (!item.orgViewOnly || seesWholeTeam)
           );
           if (items.length === 0) return null;
 

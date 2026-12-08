@@ -39,6 +39,7 @@ import {
   TrendingUp,
   Repeat,
   FileCode2,
+  Crown,
   type LucideIcon,
 } from "lucide-react";
 
@@ -50,6 +51,7 @@ export interface NavItem {
   permission?: string | string[];
   /** Only for the admin and logins with "Can view all staff data" (the API enforces the same). */
   orgViewOnly?: boolean;
+  ownerOnly?: boolean;
 }
 
 export interface NavGroup {
@@ -66,6 +68,7 @@ export const NAVIGATION: NavGroup[] = [
   {
     label: "Overview",
     items: [
+      { title: "Carbon Owner", href: "/carbon-owner", icon: Crown, ownerOnly: true },
       { title: "Dashboard", href: "/", icon: LayoutDashboard, permission: "Dashboard" },
       { title: "Production Board", href: "/production", icon: SquareKanban, permission: "Jobs" },
       { title: "Calendar", href: "/calendar", icon: Calendar, permission: "Calendar" },

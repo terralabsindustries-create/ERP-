@@ -85,6 +85,8 @@ const userSchema = new mongoose.Schema({
   lastLogin: {
     type: Date
   },
+  // Throttled heartbeat from authenticated API requests; used for platform usage metrics.
+  lastSeenAt: { type: Date, index: true },
   companyName: {
     type: String,
     trim: true
@@ -220,6 +222,7 @@ userSchema.methods.generateProfile = function () {
     // The business-wide entitlement when it has been resolved (see services/subscriptionService.js)
     subscription: (this.$locals && this.$locals.entitlement) || this.subscription,
     lastLogin: this.lastLogin,
+    isCarbonOwner: require('../utils/carbonOwner').isCarbonOwner(this),
     createdAt: this.createdAt,
     updatedAt: this.updatedAt
   };
