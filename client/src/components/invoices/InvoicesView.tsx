@@ -601,7 +601,7 @@ export function InvoicesView() {
                 <div className="space-y-1">
                   <div className="flex items-center justify-between gap-3">
                     <span className="truncate font-medium">{customerOf(i)}</span>
-                    <span className="num font-semibold">{formatINR(i.totalAmount || 0)}</span>
+                    <span className="num font-semibold">{formatINR(view === "unpaid" ? balanceOf(i) : i.totalAmount || 0)}</span>
                   </div>
                   <div className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
                     <span className="font-mono">
