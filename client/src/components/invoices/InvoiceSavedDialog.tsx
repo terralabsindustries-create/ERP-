@@ -8,7 +8,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
 import apiClient from "@/lib/apiClient";
 import { formatINR } from "@/lib/format";
-import { shareInvoiceLink } from "@/lib/shareInvoice";
+import { invoiceWhatsAppUrl } from "@/lib/shareInvoice";
 
 /** The saved invoice, as the create / update / convert APIs return it. */
 export interface SavedInvoice {
@@ -87,13 +87,13 @@ export function InvoiceSavedDialog({
   const shareLink = async () => {
     try {
       const link = await apiClient.createInvoiceShareLink(id);
-      if (await shareInvoiceLink(link, { customerName: customer }) === "copied") toast({ title: "Invoice link copied", description: `Paste it into WhatsApp, SMS or email. It opens ${number} as a PDF.` });
+      window.location.assign(invoiceWhatsAppUrl(link));
     } catch (error) {
       toast({ title: "Could not share", description: error instanceof Error ? error.message : undefined, variant: "destructive" });
     }
   };
   const sendOptions: SendOption[] = [
-    ...(canPdf && invoice.status && !["draft", "cancelled"].includes(invoice.status) ? [{ key: "share", label: "Share invoice link", icon: Share2, onSelect: () => void shareLink() }] : []),
+    ...(canPdf && invoice.status && !["draft", "cancelled"].includes(invoice.status) ? [{ key: "share", label: "Share via WhatsApp", icon: Share2, onSelect: () => void shareLink() }] : []),
     ...(hasPermission("Invoicing: Send Email") ? [{ key: "email", label: "Send by email", icon: Mail, onSelect: () => setSendVia("email") }] : []),
     ...(hasPermission("WhatsApp: Send Messages") ? [{ key: "whatsapp", label: "Send on WhatsApp", icon: MessageSquare, onSelect: () => setSendVia("whatsapp") }] : [])
   ];

@@ -22,7 +22,7 @@ import { useDebounced } from "@/hooks/useDebounced";
 import apiClient, { type InvoiceApproval } from "@/lib/apiClient";
 import { preparePrintingWhenIdle, printOutcomeMessage, printPdf, saveFile } from "@/lib/printPdf";
 import { bulkInvoicePdf } from "@/lib/bulkPdf";
-import { shareInvoiceLink } from "@/lib/shareInvoice";
+import { invoiceWhatsAppUrl } from "@/lib/shareInvoice";
 import { dueLabel, fmtDate, formatINR } from "@/lib/format";
 import { invoiceState, isInvoiceOverdue as isOverdue, isInvoiceSettled } from "@/lib/invoiceStatus";
 
@@ -299,12 +299,11 @@ export function InvoicesView() {
     }
   };
 
-  // The invoice itself: a link that opens its PDF, through the phone's share sheet or copied.
+  // Open WhatsApp's contact picker with a link to this invoice's PDF.
   const share = async (i: InvoiceRow) => {
     try {
       const link = await apiClient.createInvoiceShareLink(i._id);
-      const outcome = await shareInvoiceLink(link, { customerName: customerOf(i) });
-      if (outcome === "copied") toast({ title: "Invoice link copied", description: `Paste it into WhatsApp, SMS or email. It opens ${i.invoiceNumber} as a PDF.` });
+      window.location.assign(invoiceWhatsAppUrl(link));
     } catch (error) {
       toast({ title: "Could not share", description: error instanceof Error ? error.message : undefined, variant: "destructive" });
     }
@@ -589,7 +588,7 @@ export function InvoicesView() {
               { label: "Mark not delivered", icon: Truck, onClick: () => recordStandaloneDelivery(i, "not_delivered"), hidden: view !== "unpaid" || !canUpdateDelivery || i.deliverySource !== "invoice" || i.deliveryStatus === "not_delivered" },
               { label: "Print", icon: Printer, onClick: () => print(i), hidden: !pdfAllowed(i), separated: true },
               { label: "Download PDF", icon: Download, onClick: () => download(i), hidden: !pdfAllowed(i) },
-              { label: "Share invoice link", icon: Share2, onClick: () => share(i), hidden: !pdfAllowed(i) || ["draft", "cancelled"].includes(i.status) },
+              { label: "Share via WhatsApp", icon: Share2, onClick: () => share(i), hidden: !pdfAllowed(i) || ["draft", "cancelled"].includes(i.status) },
               { label: "Send by email", icon: Mail, onClick: () => send(i, "email"), hidden: !canEmail },
               { label: "Send on WhatsApp", icon: MessageSquare, onClick: () => send(i, "whatsapp"), hidden: !canWhatsApp },
               { label: i.status === "draft" ? "Delete draft" : "Delete invoice", icon: Trash2, destructive: true, separated: true, onClick: () => setDeleting(i), hidden: !canDelete || (i.status !== "draft" && !isAdmin) }
