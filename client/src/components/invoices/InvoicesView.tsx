@@ -22,7 +22,7 @@ import { useDebounced } from "@/hooks/useDebounced";
 import apiClient, { type InvoiceApproval } from "@/lib/apiClient";
 import { preparePrintingWhenIdle, printOutcomeMessage, printPdf, saveFile } from "@/lib/printPdf";
 import { bulkInvoicePdf } from "@/lib/bulkPdf";
-import { invoiceWhatsAppUrl } from "@/lib/shareInvoice";
+import { shareInvoice } from "@/lib/shareInvoice";
 import { dueLabel, fmtDate, formatINR } from "@/lib/format";
 import { invoiceState, isInvoiceOverdue as isOverdue, isInvoiceSettled } from "@/lib/invoiceStatus";
 
@@ -299,11 +299,10 @@ export function InvoicesView() {
     }
   };
 
-  // Open WhatsApp's contact picker with a link to this invoice's PDF.
+  // Share the invoice PDF (file where the browser allows it, else WhatsApp with a signed link).
   const share = async (i: InvoiceRow) => {
     try {
-      const link = await apiClient.createInvoiceShareLink(i._id);
-      window.location.assign(invoiceWhatsAppUrl(link));
+      await shareInvoice(() => apiClient.createInvoiceShareLink(i._id), () => apiClient.getInvoicePdfFile(i._id));
     } catch (error) {
       toast({ title: "Could not share", description: error instanceof Error ? error.message : undefined, variant: "destructive" });
     }

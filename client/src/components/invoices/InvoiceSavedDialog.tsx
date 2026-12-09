@@ -8,7 +8,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
 import apiClient from "@/lib/apiClient";
 import { formatINR } from "@/lib/format";
-import { invoiceWhatsAppUrl } from "@/lib/shareInvoice";
+import { shareInvoice } from "@/lib/shareInvoice";
 
 /** The saved invoice, as the create / update / convert APIs return it. */
 export interface SavedInvoice {
@@ -86,8 +86,7 @@ export function InvoiceSavedDialog({
   };
   const shareLink = async () => {
     try {
-      const link = await apiClient.createInvoiceShareLink(id);
-      window.location.assign(invoiceWhatsAppUrl(link));
+      await shareInvoice(() => apiClient.createInvoiceShareLink(id), () => apiClient.getInvoicePdfFile(id));
     } catch (error) {
       toast({ title: "Could not share", description: error instanceof Error ? error.message : undefined, variant: "destructive" });
     }

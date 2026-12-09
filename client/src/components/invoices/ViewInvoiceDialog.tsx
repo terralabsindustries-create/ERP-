@@ -55,7 +55,7 @@ import { InvoicePaymentDialog, type RecordedPaymentReceipt } from "./InvoicePaym
 import { DocumentSavedDialog } from "@/components/documents/DocumentSavedDialog";
 import { GST_STATES } from "@/lib/gstStates";
 import { preparePrinting, printOutcomeMessage } from "@/lib/printPdf";
-import { invoiceWhatsAppUrl } from "@/lib/shareInvoice";
+import { shareInvoice } from "@/lib/shareInvoice";
 import { getTemplateBodyText, getTemplateVariableNumbers } from "@/lib/whatsappTemplates";
 import { useToast } from "@/hooks/use-toast";
 import { EditInvoiceDialog } from "./EditInvoiceDialog";
@@ -298,11 +298,11 @@ export function ViewInvoiceDialog({ open, onOpenChange, invoice: listedInvoice, 
     }
   };
 
-  // Open WhatsApp's contact picker with a link to this invoice's PDF.
+  // Share the invoice PDF (file where the browser allows it, else WhatsApp with a signed link).
   const handleShare = async () => {
     try {
-      const link = await apiClient.createInvoiceShareLink(invoice._id || invoice.id);
-      window.location.assign(invoiceWhatsAppUrl(link));
+      const id = invoice._id || invoice.id;
+      await shareInvoice(() => apiClient.createInvoiceShareLink(id), () => apiClient.getInvoicePdfFile(id));
     } catch (error) {
       toast({ title: "Could not share", description: error instanceof Error ? error.message : undefined, variant: "destructive" });
     }
