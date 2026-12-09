@@ -54,7 +54,7 @@ test('a job skipped at invoice creation appears on the Invoices page until it is
   expect(pending.body.data.jobs.find((job) => job._id === jobId).items).toHaveLength(1);
   expect(pending.body.data.jobs.some((job) => job._id === emptyJob.body.data.job._id)).toBe(true);
 
-  const invoice = await admin().post('/api/invoices', {
+  const invoice = await admin().post('/api/invoices', { status: 'sent',
     customerId: String(cust._id), jobId, items: [cardLine]
   });
   expect(invoice.status).toBe(201);
@@ -72,7 +72,7 @@ describe('creating an invoice', () => {
       designCharge: { amount: 1000, gstRate: 18, totalAmount: 1180 }
     });
     expect(job.status).toBe(201);
-    const created = await admin().post('/api/invoices', {
+    const created = await admin().post('/api/invoices', { status: 'sent',
       customerId: String(cust._id), jobId: job.body.data.job._id,
       items: [], designCharge: 1000, designChargeGstRate: 18
     });
@@ -102,7 +102,7 @@ describe('creating an invoice', () => {
     ]));
     expect((await PDFService.generateInvoicePDF(stored, company)).subarray(0, 4).toString()).toBe('%PDF');
 
-    const empty = await admin().post('/api/invoices', {
+    const empty = await admin().post('/api/invoices', { status: 'sent',
       customerId: String(cust._id), items: [], designCharge: 0
     });
     expect(empty.status).toBe(400);
@@ -110,7 +110,7 @@ describe('creating an invoice', () => {
   });
 
   test('prices dimension lines by area × quantity, adds the design charge, and charges GST on the discounted value', async () => {
-    const res = await admin().post('/api/invoices', {
+    const res = await admin().post('/api/invoices', { status: 'sent',
       customerId: String(cust._id),
       items: [{ ...flexLine, gstRate: 18, hsnCode: '4911' }, { ...cardLine, gstRate: 12 }],
       designCharge: 500,
@@ -144,32 +144,32 @@ describe('creating an invoice', () => {
   });
 
   test("takes a job ticket's design charge object with its GST rate", async () => {
-    const res = await admin().post('/api/invoices', { customerId: String(cust._id), items: [cardLine], designCharge: { amount: 750, gstRate: 18, totalAmount: 885 } });
+    const res = await admin().post('/api/invoices', { status: 'sent', customerId: String(cust._id), items: [cardLine], designCharge: { amount: 750, gstRate: 18, totalAmount: 885 } });
     expect(res.status).toBe(201);
     expect(res.body.data.invoice).toMatchObject({ designCharge: 750, designChargeGstRate: 18, designChargeGstAmount: 135, totalGstAmount: 135, totalAmount: 1135 });
   });
 
   test('refuses a GST rate outside 0–100%', async () => {
-    const res = await admin().post('/api/invoices', { customerId: String(cust._id), items: [{ ...cardLine, gstRate: 118 }] });
+    const res = await admin().post('/api/invoices', { status: 'sent', customerId: String(cust._id), items: [{ ...cardLine, gstRate: 118 }] });
     expect(res.status).toBe(400);
     expect(res.body.message).toMatch(/GST rate/);
-    expect((await admin().post('/api/invoices', { customerId: String(cust._id), items: [cardLine], designCharge: 10, designChargeGstRate: -5 })).status).toBe(400);
+    expect((await admin().post('/api/invoices', { status: 'sent', customerId: String(cust._id), items: [cardLine], designCharge: 10, designChargeGstRate: -5 })).status).toBe(400);
   });
 
   test('refuses a negative design charge and a discount larger than the invoice', async () => {
-    expect((await admin().post('/api/invoices', { customerId: String(cust._id), items: [cardLine], designCharge: -1 })).status).toBe(400);
-    const tooMuch = await admin().post('/api/invoices', { customerId: String(cust._id), items: [cardLine], designCharge: 100, discountAmount: 351 });
+    expect((await admin().post('/api/invoices', { status: 'sent', customerId: String(cust._id), items: [cardLine], designCharge: -1 })).status).toBe(400);
+    const tooMuch = await admin().post('/api/invoices', { status: 'sent', customerId: String(cust._id), items: [cardLine], designCharge: 100, discountAmount: 351 });
     expect(tooMuch.status).toBe(400);
   });
 
   test('an area line of a stock item counted in sq ft takes its total area out of stock', async () => {
     const roll = await make.stockItem(org.admin, { name: 'Star flex roll', unit: 'sqft', quantity: 1000 });
-    const res = await admin().post('/api/invoices', { customerId: String(cust._id), items: [{ ...flexLine, itemName: 'Star flex roll' }] });
+    const res = await admin().post('/api/invoices', { status: 'sent', customerId: String(cust._id), items: [{ ...flexLine, itemName: 'Star flex roll' }] });
     expect(res.status).toBe(201);
     expect((await Inventory.findById(roll._id)).quantity).toBe(760);
 
     // 40 pieces need 960 sq ft; 760 are left.
-    const short = await admin().post('/api/invoices', { customerId: String(cust._id), items: [{ ...flexLine, itemName: 'Star flex roll', quantity: 40 }] });
+    const short = await admin().post('/api/invoices', { status: 'sent', customerId: String(cust._id), items: [{ ...flexLine, itemName: 'Star flex roll', quantity: 40 }] });
     expect(short.status).toBe(400);
     expect(short.body.details[0]).toMatch(/Available: 760, Required: 960/);
   });
@@ -201,7 +201,7 @@ describe('creating an invoice', () => {
 describe('editing an invoice', () => {
   let id;
   beforeAll(async () => {
-    const res = await admin().post('/api/invoices', { customerId: String(cust._id), items: [flexLine], designCharge: 200 });
+    const res = await admin().post('/api/invoices', { status: 'sent', customerId: String(cust._id), items: [flexLine], designCharge: 200 });
     id = res.body.data.invoice._id;
   });
 

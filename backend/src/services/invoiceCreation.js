@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const NUMBER_ATTEMPTS = 5;
 const Invoice = require('../models/Invoice');
 const InventoryMovement = require('../models/InventoryMovement');
 const InventoryService = require('./InventoryService');
@@ -29,6 +30,9 @@ const transactions = require('../utils/transactions');
  * @param {Object} user  req.user — whose business's stock, and who did it
  */
 async function createInvoiceWithStock(data, lines, user) {
+  // A draft is not a sale: it takes no stock and needs no stock check. The stock is taken when the draft
+  // is issued (services/invoiceIssue.js), which refuses if there is not enough by then.
+  if (data.status === 'draft') return Invoice.createNumbered(data, { attempts: NUMBER_ATTEMPTS });
   if (await transactions.supportsTransactions()) {
     try {
       return await createInTransaction(data, lines, user);
@@ -41,8 +45,6 @@ async function createInvoiceWithStock(data, lines, user) {
   }
   return createStepByStep(data, lines, user);
 }
-
-const NUMBER_ATTEMPTS = 5;
 
 async function createInTransaction(data, lines, user) {
   for (let attempt = 1; ; attempt += 1) {

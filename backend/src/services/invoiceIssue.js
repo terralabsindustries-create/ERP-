@@ -1,6 +1,8 @@
 const mongoose = require('mongoose');
 const Invoice = require('../models/Invoice');
 const transactions = require('../utils/transactions');
+const InventoryMovement = require('../models/InventoryMovement');
+const InventoryService = require('./InventoryService');
 
 /*
   Issuing a draft invoice: the one place an official invoice number is given
@@ -27,6 +29,33 @@ const NUMBER_ATTEMPTS = 5;
 
 class IssueError extends Error {
   constructor(status, message, code) { super(message); this.status = status; this.code = code; }
+}
+
+/**
+ * Issuing is the sale: the stock leaves here, not when a draft is saved. A draft made before this rule
+ * already took its stock (it has "sale" movements), so it is never taken twice.
+ * Returns what was taken and a function that records it, for the caller to run inside its transaction.
+ */
+async function takeStock(claimed, { session } = {}) {
+  const already = await InventoryMovement.exists({ referenceType: 'invoice', referenceId: claimed._id, movementType: 'sale' });
+  if (already) return { taken: [], record: async () => {} };
+  const user = { _id: claimed.userId, dataScope: claimed.dataScope };
+  const lines = (claimed.items || []).map((i) => (i.toObject ? i.toObject() : i));
+  let taken;
+  try {
+    taken = await InventoryService.takeStockForInvoice(lines, user, { session });
+  } catch (error) {
+    if (error instanceof InventoryService.InsufficientStockError) throw new IssueError(400, `${error.details.join(' ')} Reduce the quantity or receive more stock before issuing.`, 'INSUFFICIENT_STOCK');
+    throw error;
+  }
+  return {
+    taken,
+    user,
+    record: async (invoice, opts = {}) => {
+      const movements = InventoryService.saleMovements(taken, invoice, user);
+      if (movements.length) await InventoryMovement.insertMany(movements, opts.session ? { session: opts.session } : undefined);
+    }
+  };
 }
 
 async function writeIssued(claimed, claimAt, { session } = {}) {
@@ -70,7 +99,11 @@ async function issueInvoice(filter) {
         const session = await mongoose.startSession();
         try {
           let issued;
-          await session.withTransaction(async () => { issued = await writeIssued(claimed, claimAt, { session }); });
+          await session.withTransaction(async () => {
+            const stock = await takeStock(claimed, { session });
+            issued = await writeIssued(claimed, claimAt, { session });
+            await stock.record(issued, { session });
+          });
           return issued;
         } catch (error) {
           if (transactions.isTransactionUnsupported(error)) { transactions.markTransactionsUnsupported(); break; }
@@ -81,13 +114,25 @@ async function issueInvoice(filter) {
         }
       }
     }
-    for (let attempt = 1; ; attempt += 1) {
-      try {
-        return await writeIssued(claimed, claimAt);
-      } catch (error) {
-        if (Invoice.isNumberTaken(error) && attempt < NUMBER_ATTEMPTS) continue;
-        throw error;
+    // No transactions: take the stock once, then write; if the write fails the stock is put back.
+    const stock = await takeStock(claimed);
+    try {
+      for (let attempt = 1; ; attempt += 1) {
+        try {
+          const issued = await writeIssued(claimed, claimAt);
+          await stock.record(issued);
+          return issued;
+        } catch (error) {
+          if (Invoice.isNumberTaken(error) && attempt < NUMBER_ATTEMPTS) continue;
+          throw error;
+        }
       }
+    } catch (error) {
+      if (stock.taken.length) {
+        await InventoryMovement.deleteMany({ referenceType: 'invoice', referenceId: claimed._id, movementType: 'sale' }).catch(() => {});
+        await InventoryService.returnStock(stock.taken, stock.user);
+      }
+      throw error;
     }
   } catch (error) {
     // Release the claim so the draft can be issued again.

@@ -94,7 +94,7 @@ describe('invoice creation with stock under fault injection', () => {
     jest.spyOn(InventoryMovement, 'insertMany').mockRejectedValueOnce(new Error('disk full'));
     jest.spyOn(console, 'error').mockImplementation(() => {});
     const before = await Invoice.countDocuments({ dataScope: org.dataScope });
-    const res = await post('/api/invoices', { customerId: String(cust._id), items: [line('Fault sheets', 3)] });
+    const res = await post('/api/invoices', { status: 'sent', customerId: String(cust._id), items: [line('Fault sheets', 3)] });
     expect(res.status).toBe(500);
     expect(await qty(item)).toBe(10);
     expect(await Invoice.countDocuments({ dataScope: org.dataScope })).toBe(before);
@@ -107,7 +107,7 @@ describe('invoice creation with stock under fault injection', () => {
     jest.spyOn(InventoryMovement, 'insertMany').mockRejectedValueOnce(new Error('disk full'));
     jest.spyOn(Invoice, 'deleteOne').mockRejectedValueOnce(new Error('connection reset'));
     const log = jest.spyOn(console, 'error').mockImplementation(() => {});
-    const res = await post('/api/invoices', { customerId: String(cust._id), items: [line('Fault sheets 2', 4)] });
+    const res = await post('/api/invoices', { status: 'sent', customerId: String(cust._id), items: [line('Fault sheets 2', 4)] });
     expect(res.status).toBe(500);
     const records = await TransactionJournal.find({ dataScope: org.dataScope, status: 'compensation_failed', label: 'Invoice creation' }).lean();
     expect(records).toHaveLength(1);
@@ -125,7 +125,7 @@ describe('invoice creation with stock under fault injection', () => {
     const InventoryService = require('../src/services/InventoryService');
     jest.spyOn(InventoryService, 'returnStock').mockResolvedValueOnce([`4 sheets of "${item.name}" (${item._id}): item not found`]);
     jest.spyOn(console, 'error').mockImplementation(() => {});
-    const res = await post('/api/invoices', { customerId: String(cust._id), items: [line('Fault sheets 3', 4)] });
+    const res = await post('/api/invoices', { status: 'sent', customerId: String(cust._id), items: [line('Fault sheets 3', 4)] });
     expect(res.status).toBe(500);
     const record = await TransactionJournal.findOne({ dataScope: org.dataScope, status: 'compensation_failed', 'undoErrors.step': 3 }).lean();
     expect(record).toBeTruthy();
@@ -136,7 +136,7 @@ describe('invoice creation with stock under fault injection', () => {
 describe('idempotency keys', () => {
   test('the same key creates one invoice and takes stock once; the retry replays the answer', async () => {
     const item = await make.stockItem(org.admin, { name: 'Idem sheets', quantity: 10, unit: 'sheets' });
-    const body = { customerId: String(cust._id), items: [line('Idem sheets', 2)] };
+    const body = { status: 'sent', customerId: String(cust._id), items: [line('Idem sheets', 2)] };
     const key = 'idem-key-0001';
     const first = await post('/api/invoices', body, { 'Idempotency-Key': key });
     const second = await post('/api/invoices', body, { 'Idempotency-Key': key });
@@ -150,7 +150,7 @@ describe('idempotency keys', () => {
 
   test('simultaneous duplicates run once', async () => {
     const item = await make.stockItem(org.admin, { name: 'Idem race', quantity: 10, unit: 'sheets' });
-    const body = { customerId: String(cust._id), items: [line('Idem race', 1)] };
+    const body = { status: 'sent', customerId: String(cust._id), items: [line('Idem race', 1)] };
     const results = await Promise.all(Array.from({ length: 6 }, () => post('/api/invoices', body, { 'Idempotency-Key': 'idem-race-0001' })));
     const created = results.filter((r) => r.status === 201 && !r.headers['idempotent-replay']);
     expect(created).toHaveLength(1);
@@ -160,11 +160,11 @@ describe('idempotency keys', () => {
 
   test('the key with a different request is refused; a failed attempt releases the key; keys are per business', async () => {
     const key = 'idem-key-0002';
-    await post('/api/invoices', { customerId: String(cust._id), items: [line('Plain', 1)] }, { 'Idempotency-Key': key });
-    const different = await post('/api/invoices', { customerId: String(cust._id), items: [line('Plain', 7)] }, { 'Idempotency-Key': key });
+    await post('/api/invoices', { status: 'sent', customerId: String(cust._id), items: [line('Plain', 1)] }, { 'Idempotency-Key': key });
+    const different = await post('/api/invoices', { status: 'sent', customerId: String(cust._id), items: [line('Plain', 7)] }, { 'Idempotency-Key': key });
     expect(different.status).toBe(422);
 
-    const bad = await post('/api/invoices', { customerId: 'nope', items: [] }, { 'Idempotency-Key': 'idem-key-0003' });
+    const bad = await post('/api/invoices', { status: 'sent', customerId: 'nope', items: [] }, { 'Idempotency-Key': 'idem-key-0003' });
     expect(bad.status).toBe(400);
     expect(await IdempotencyRecord.countDocuments({ key: 'idem-key-0003' })).toBe(0);
 
@@ -175,7 +175,7 @@ describe('idempotency keys', () => {
   });
 
   test('a malformed key is rejected', async () => {
-    const res = await post('/api/invoices', {}, { 'Idempotency-Key': 'short' });
+    const res = await post('/api/invoices', { status: 'sent',}, { 'Idempotency-Key': 'short' });
     expect(res.status).toBe(400);
     expect(res.body.code).toBe('INVALID_IDEMPOTENCY_KEY');
   });

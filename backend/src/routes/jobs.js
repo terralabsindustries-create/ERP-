@@ -38,6 +38,18 @@ function jobItems(items) {
   });
 }
 
+/**
+ * A sales order that has not been approved ("Sales Orders: Approve") cannot go into production or finish,
+ * from any route: the same rule the sales-order stage routes apply. Moving it back to an earlier status or
+ * cancelling it stays open. Returns a response body, or null when the move is allowed.
+ */
+const PRODUCTION_STATUSES = ['design_in_progress', 'design_approved', 'production_ready', 'ready_for_print', 'quality_check', 'completed', 'delivered'];
+const STAGE_TO_STATUS = { design_in_progress: 'design_in_progress', design_approved: 'design_approved', production_ready: 'production_ready', ready_for_print: 'ready_for_print', quality_check: 'quality_check', job_complete: 'completed', product_received: 'delivered' };
+function salesOrderApprovalProblem(job, toStatus) {
+  if (!job.isSalesOrder || job.approval?.status === 'approved' || !PRODUCTION_STATUSES.includes(toStatus)) return null;
+  return { status: 'error', code: 'APPROVAL_REQUIRED', message: `This sales order is ${job.approval?.status || 'not approved'}. It can go into production or be completed only after it is approved.` };
+}
+
 /** Prices the job lines that name a product on the server (services/pricingService.js). */
 function priceJobLines(req, items, customerId, existing = []) {
   return resolveLinePrices(items, { user: req.user, customerId, canOverride: userCan(req.user, 'Pricing Master: Override Price'), existing });
@@ -645,6 +657,12 @@ router.put('/:id', protect, requirePermission('Jobs: Create & Edit'), jobValidat
     // Prepare update data. Who created the job and which business it belongs
     // to never change on an edit, whoever makes it.
     const { userId: _userId, createdBy: _createdBy, dataScope: _dataScope, _id: _jobId, billingHold: _hold, proofExemption: _px, ...changes } = req.body;
+    // The edit form may not be used to get a sales order past its approval, by status or by flow stage.
+    {
+      const problem = (changes.status !== undefined && changes.status !== job.status && salesOrderApprovalProblem(job, changes.status))
+        || (changes.flowStage !== undefined && changes.flowStage !== job.flowStage && salesOrderApprovalProblem(job, STAGE_TO_STATUS[changes.flowStage]));
+      if (problem) return res.status(409).json(problem);
+    }
     // Moving the job to another stage is "Jobs: Change Status", not an edit.
     if (changes.status !== undefined && changes.status !== job.status && !userCan(req.user, 'Jobs: Change Status')) {
       return res.status(403).json({ status: 'error', code: 'PERMISSION_DENIED', required: 'Jobs: Change Status', message: 'You can edit this job ticket but not change its stage.' });
@@ -1026,6 +1044,9 @@ router.post('/:id/update-status', protect, requirePermission('Jobs: Change Statu
       });
     }
 
+    const approvalProblem = salesOrderApprovalProblem(job, status);
+    if (approvalProblem) return res.status(409).json(approvalProblem);
+
     // Proof approval gate (services/proofGate.js): no approved status without an approved proof.
     let gate;
     try {
@@ -1217,6 +1238,10 @@ router.post('/:id/update-flow-stage', protect, [
       });
     }
 
+    {
+      const approvalProblem = salesOrderApprovalProblem(job, STAGE_TO_STATUS[stage]);
+      if (approvalProblem) return res.status(409).json(approvalProblem);
+    }
     {
       const toStatus = { design_approved: 'design_approved', production_ready: 'production_ready', ready_for_print: 'ready_for_print', quality_check: 'quality_check', job_complete: 'completed', product_received: 'delivered' }[stage];
       if (toStatus) {

@@ -646,8 +646,9 @@ router.post('/', protect, requirePermission('Invoicing: Create & Edit'), idempot
       return res.status(400).json({ status: 'error', message: 'Add an item or a design charge above 0' });
     }
 
-    // Check stock for the priced lines (an area line needs its total area).
-    const stockCheck = await InventoryService.checkStockAvailability(lines, req.user);
+    // Check stock for the priced lines (an area line needs its total area). A draft takes no stock,
+    // so it is not checked; issuing it takes the stock and refuses if there is not enough by then.
+    const stockCheck = (req.body.status || 'draft') === 'draft' ? { available: true } : await InventoryService.checkStockAvailability(lines, req.user);
     if (!stockCheck.available) {
       return res.status(400).json({
         status: 'error',
@@ -744,7 +745,8 @@ router.post('/', protect, requirePermission('Invoicing: Create & Edit'), idempot
       const { roundOffFor } = require('../utils/roundOff');
       invoiceData.roundOffAmount = roundOffFor(await businessSettings(req.user), totals.total);
     }
-    if (req.body.status) invoiceData.status = req.body.status;
+    // No status means a draft (the model's default); the service needs it stated to know no stock is taken.
+    invoiceData.status = req.body.status || 'draft';
     // SAC of the design service: as sent, else the job ticket's design charge SAC.
     {
       const sac = String(req.body.designChargeSacCode ?? (req.body.designCharge && typeof req.body.designCharge === 'object' ? req.body.designCharge.sacCode : '') ?? '').trim();

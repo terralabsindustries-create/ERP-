@@ -68,7 +68,7 @@ afterEach(() => jest.restoreAllMocks());
 describe('an invoice and its stock are written together', () => {
   test('a sale takes the stock once, records it, and keeps the stock status right', async () => {
     const paper = await stock(a.admin, 'Gloss paper', 10, { minStockLevel: 5 });
-    const res = await adminA().post('/api/invoices', { customerId: String(custA._id), items: [line('Gloss paper', 6)] });
+    const res = await adminA().post('/api/invoices', { status: 'sent', customerId: String(custA._id), items: [line('Gloss paper', 6)] });
     expect(res.status).toBe(201);
 
     const after = await Inventory.findById(paper._id);
@@ -85,7 +85,7 @@ describe('an invoice and its stock are written together', () => {
     // The check passed a moment ago; another invoice has since taken the stock.
     jest.spyOn(InventoryService, 'checkStockAvailability').mockResolvedValueOnce({ available: true, items: [], errors: [] });
 
-    const res = await adminA().post('/api/invoices', { customerId: String(custA._id), items: [line('Card stock', 3)] });
+    const res = await adminA().post('/api/invoices', { status: 'sent', customerId: String(custA._id), items: [line('Card stock', 3)] });
     expect(res.status).toBe(400);
     expect(res.body.message).toBe('Insufficient stock for invoice items');
     expect(res.body.details[0]).toMatch(/Card stock.*Available: 2, Required: 3/);
@@ -97,7 +97,7 @@ describe('an invoice and its stock are written together', () => {
 
     // The next invoice takes the next number: the refused one used none.
     const highest = (await Invoice.find({ dataScope: a.dataScope }).select('invoiceNumber')).map((i) => i.invoiceNumber).sort().pop();
-    const next = await adminA().post('/api/invoices', { customerId: String(custA._id), items: [line('Plain service', 1)] });
+    const next = await adminA().post('/api/invoices', { status: 'sent', customerId: String(custA._id), items: [line('Plain service', 1)] });
     expect(next.status).toBe(201);
     expect(Number(next.body.data.invoice.invoiceNumber.split('-').pop())).toBe(Number(highest.split('-').pop()) + 1);
   });
@@ -107,7 +107,7 @@ describe('an invoice and its stock are written together', () => {
     const ink = await stock(a.admin, 'Eco ink', 1);
     jest.spyOn(InventoryService, 'checkStockAvailability').mockResolvedValueOnce({ available: true, items: [], errors: [] });
 
-    const res = await adminA().post('/api/invoices', { customerId: String(custA._id), items: [line('Vinyl roll', 4), line('Eco ink', 2)] });
+    const res = await adminA().post('/api/invoices', { status: 'sent', customerId: String(custA._id), items: [line('Vinyl roll', 4), line('Eco ink', 2)] });
     expect(res.status).toBe(400);
     expect(await quantityOf(vinyl)).toBe(10);
     expect(await quantityOf(ink)).toBe(1);
@@ -119,7 +119,7 @@ describe('an invoice and its stock are written together', () => {
     const board = await stock(a.admin, 'Sunpack board', 8);
     jest.spyOn(Invoice, 'createNumbered').mockRejectedValueOnce(new Error('write failed'));
 
-    const res = await adminA().post('/api/invoices', { customerId: String(custA._id), items: [line('Sunpack board', 5)] });
+    const res = await adminA().post('/api/invoices', { status: 'sent', customerId: String(custA._id), items: [line('Sunpack board', 5)] });
     expect(res.status).toBe(500);
     expect(await quantityOf(board)).toBe(8);
     expect(await salesOf(board)).toHaveLength(0);
@@ -131,7 +131,7 @@ describe('an invoice and its stock are written together', () => {
     const foam = await stock(a.admin, 'Foam board', 6);
     jest.spyOn(InventoryMovement, 'insertMany').mockRejectedValueOnce(new Error('write failed'));
 
-    const res = await adminA().post('/api/invoices', { customerId: String(custA._id), items: [line('Foam board', 2)] });
+    const res = await adminA().post('/api/invoices', { status: 'sent', customerId: String(custA._id), items: [line('Foam board', 2)] });
     expect(res.status).toBe(500);
     expect(await quantityOf(foam)).toBe(6);
     expect(await salesOf(foam)).toHaveLength(0);
@@ -142,7 +142,7 @@ describe('an invoice and its stock are written together', () => {
     const tape = await stock(a.admin, 'Mounting tape', 5);
     jest.spyOn(transactions, 'supportsTransactions').mockResolvedValueOnce(true);
 
-    const res = await adminA().post('/api/invoices', { customerId: String(custA._id), items: [line('Mounting tape', 2)] });
+    const res = await adminA().post('/api/invoices', { status: 'sent', customerId: String(custA._id), items: [line('Mounting tape', 2)] });
     expect(res.status).toBe(201);
     expect(await quantityOf(tape)).toBe(3);
     expect(await salesOf(tape)).toHaveLength(1);
@@ -151,11 +151,11 @@ describe('an invoice and its stock are written together', () => {
   test('a stock item of another business with the same name is never touched', async () => {
     const mine = await stock(a.admin, 'Shared name paper', 5);
     const theirs = await stock(b.admin, 'Shared name paper', 50);
-    const res = await adminA().post('/api/invoices', { customerId: String(custA._id), items: [line('Shared name paper', 5)] });
+    const res = await adminA().post('/api/invoices', { status: 'sent', customerId: String(custA._id), items: [line('Shared name paper', 5)] });
     expect(res.status).toBe(201);
     expect(await quantityOf(mine)).toBe(0);
     expect(await quantityOf(theirs)).toBe(50);
-    const refused = await adminA().post('/api/invoices', { customerId: String(custA._id), items: [line('Shared name paper', 1)] });
+    const refused = await adminA().post('/api/invoices', { status: 'sent', customerId: String(custA._id), items: [line('Shared name paper', 1)] });
     expect(refused.status).toBe(400);
   });
 });
@@ -164,7 +164,7 @@ describe('concurrent invoices', () => {
   test('never sell more than is in stock', async () => {
     const reams = await stock(a.admin, 'A3 reams', 10);
     const results = await Promise.all(
-      Array.from({ length: 8 }, () => adminA().post('/api/invoices', { customerId: String(custA._id), items: [line('A3 reams', 2)] }))
+      Array.from({ length: 8 }, () => adminA().post('/api/invoices', { status: 'sent', customerId: String(custA._id), items: [line('A3 reams', 2)] }))
     );
     const statuses = results.map((r) => r.status).sort();
     expect(statuses.filter((s) => s === 201)).toHaveLength(5);
@@ -184,8 +184,8 @@ describe('concurrent invoices', () => {
   test('two invoices taking the same item at the same moment both count', async () => {
     const rolls = await stock(a.admin, 'Flex roll', 10);
     const [first, second] = await Promise.all([
-      adminA().post('/api/invoices', { customerId: String(custA._id), items: [line('Flex roll', 3)] }),
-      adminA().post('/api/invoices', { customerId: String(custA2._id), items: [line('Flex roll', 4)] })
+      adminA().post('/api/invoices', { status: 'sent', customerId: String(custA._id), items: [line('Flex roll', 3)] }),
+      adminA().post('/api/invoices', { status: 'sent', customerId: String(custA2._id), items: [line('Flex roll', 4)] })
     ]);
     expect([first.status, second.status]).toEqual([201, 201]);
     expect(await quantityOf(rolls)).toBe(3);
@@ -194,7 +194,7 @@ describe('concurrent invoices', () => {
   test('stock adjustments made at the same moment as sales neither undo them nor get undone', async () => {
     const sheets = await stock(a.admin, 'Synthetic sheets', 20);
     const results = await Promise.all([
-      ...Array.from({ length: 10 }, () => adminA().post('/api/invoices', { customerId: String(custA._id), items: [line('Synthetic sheets', 1)] })),
+      ...Array.from({ length: 10 }, () => adminA().post('/api/invoices', { status: 'sent', customerId: String(custA._id), items: [line('Synthetic sheets', 1)] })),
       ...Array.from({ length: 10 }, () => adminA().post(`/api/inventory/${sheets._id}/adjust`, { change: 2, type: 'purchase' }))
     ]);
     expect(results.map((r) => r.status)).toEqual([...Array(10).fill(201), ...Array(10).fill(200)]);
@@ -281,35 +281,35 @@ describe('the job ticket an invoice is for', () => {
 
   test('a job ticket of another business is not found, and nothing is billed', async () => {
     const before = await invoiceCount();
-    const res = await adminA().post('/api/invoices', { customerId: String(custA._id), jobId: String(jobB._id), items: [line('Design work', 1)] });
+    const res = await adminA().post('/api/invoices', { status: 'sent', customerId: String(custA._id), jobId: String(jobB._id), items: [line('Design work', 1)] });
     expect(res.status).toBe(404);
     expect(res.body.message).toBe('Job ticket not found');
     expect(await invoiceCount()).toBe(before);
   });
 
   test('a job ticket of a different customer is refused', async () => {
-    const res = await adminA().post('/api/invoices', { customerId: String(custA._id), jobId: String(jobA2._id), items: [line('Design work', 1)] });
+    const res = await adminA().post('/api/invoices', { status: 'sent', customerId: String(custA._id), jobId: String(jobA2._id), items: [line('Design work', 1)] });
     expect(res.status).toBe(400);
     expect(res.body.message).toMatch(/different customer/);
   });
 
   test('a malformed job id is refused rather than ignored', async () => {
-    const res = await adminA().post('/api/invoices', { customerId: String(custA._id), jobId: 'not-an-id', items: [line('Design work', 1)] });
+    const res = await adminA().post('/api/invoices', { status: 'sent', customerId: String(custA._id), jobId: 'not-an-id', items: [line('Design work', 1)] });
     expect(res.status).toBe(404);
   });
 
   test("the business's own job ticket for the customer is linked — also when staff bill it", async () => {
-    const res = await as(a.tokens.staff1).post('/api/invoices', { customerId: String(custA._id), jobId: String(jobA._id), items: [line('Design work', 1)] });
+    const res = await as(a.tokens.staff1).post('/api/invoices', { status: 'sent', customerId: String(custA._id), jobId: String(jobA._id), items: [line('Design work', 1)] });
     expect(res.status).toBe(201);
     expect(res.body.data.invoice.jobId._id).toBe(String(jobA._id));
     // No job: "" (what the form sends) still means none.
-    const none = await adminA().post('/api/invoices', { customerId: String(custA._id), jobId: '', items: [line('Design work', 1)] });
+    const none = await adminA().post('/api/invoices', { status: 'sent', customerId: String(custA._id), jobId: '', items: [line('Design work', 1)] });
     expect(none.status).toBe(201);
     expect(none.body.data.invoice.jobId).toBeFalsy();
   });
 
   test('an edit cannot link another business\'s job, nor move a job ticket to another customer', async () => {
-    const created = await adminA().post('/api/invoices', { customerId: String(custA._id), jobId: String(jobA._id), items: [line('Design work', 1)], allowAdditionalInvoice: true });
+    const created = await adminA().post('/api/invoices', { status: 'sent', customerId: String(custA._id), jobId: String(jobA._id), items: [line('Design work', 1)], allowAdditionalInvoice: true });
     const id = created.body.data.invoice._id;
 
     expect((await adminA().put(`/api/invoices/${id}`, { jobId: String(jobB._id) })).status).toBe(404);

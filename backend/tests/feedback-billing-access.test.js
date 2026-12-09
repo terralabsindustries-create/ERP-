@@ -74,15 +74,15 @@ describe('invoice and quotation lines', () => {
   const line = { itemName: 'Letterheads', description: 'Matt finish', quantity: 500, unit: 'pieces', unitPrice: 3, hsnCode: '4817' };
 
   test('keep their note and HSN code', async () => {
-    const res = await admin().post('/api/invoices', { customerId: String(cust._id), items: [line] });
+    const res = await admin().post('/api/invoices', { status: 'sent', customerId: String(cust._id), items: [line] });
     expect(res.status).toBe(201);
     expect(res.body.data.invoice.items[0]).toMatchObject({ description: 'Matt finish', hsnCode: '4817', totalAmount: 1500 });
   });
 
   test('refuse a zero rate, and an HSN code that is not 4 to 8 digits', async () => {
-    const zero = await admin().post('/api/invoices', { customerId: String(cust._id), items: [{ ...line, unitPrice: 0 }] });
+    const zero = await admin().post('/api/invoices', { status: 'sent', customerId: String(cust._id), items: [{ ...line, unitPrice: 0 }] });
     expect(zero.status).toBe(400);
-    expect((await admin().post('/api/invoices', { customerId: String(cust._id), items: [{ ...line, hsnCode: '12' }] })).status).toBe(400);
+    expect((await admin().post('/api/invoices', { status: 'sent', customerId: String(cust._id), items: [{ ...line, hsnCode: '12' }] })).status).toBe(400);
     const quote = await admin().post('/api/quotations', { customer_id: String(cust._id), items: [{ item_name: 'Cards', quantity: 100, unit_price: 0 }] });
     expect(quote.status).toBe(400);
   });
@@ -99,7 +99,7 @@ describe('invoice and quotation lines', () => {
   test('invoice availability counts repeated lines for the same stock item together', async () => {
     await make.stockItem(org.admin, { name: 'Repeat Stock Check Paper', quantity: 10 });
     const repeated = { itemName: 'Repeat Stock Check Paper', quantity: 6, unit: 'pieces', unitPrice: 2 };
-    const res = await admin().post('/api/invoices', { customerId: String(cust._id), items: [repeated, repeated] });
+    const res = await admin().post('/api/invoices', { status: 'sent', customerId: String(cust._id), items: [repeated, repeated] });
     expect(res.status).toBe(400);
     expect(res.body.message).toMatch(/Insufficient stock/);
   });

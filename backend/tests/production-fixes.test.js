@@ -26,6 +26,7 @@ const as = (token) => ({
 });
 
 const invoiceBody = (customerId, itemName, quantity) => ({
+  status: 'sent',
   customerId: String(customerId),
   dueDate: new Date(Date.now() + 7 * 864e5).toISOString().slice(0, 10),
   items: [{ itemName, quantity, unitPrice: 100, gstRate: 18 }]

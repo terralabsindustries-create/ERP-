@@ -51,6 +51,11 @@ async function checkStockLink(req, inventoryItemId, selfId) {
   return null;
 }
 
+/** A duplicate-key error: the stock link (lost a race with another save) or the product code. */
+const duplicateProblem = (error) => (error.keyPattern && error.keyPattern.inventoryItemId
+  ? { status: 'error', code: 'STOCK_ITEM_ALREADY_LINKED', message: 'That stock item is already priced by another product.' }
+  : { status: 'error', code: 'DUPLICATE_CODE', message: 'Another product already has that product code' });
+
 /** Validates the rule set and that every customer named belongs to this business. */
 async function normaliseProduct(req) {
   const gstRate = req.body.taxExempt ? 0 : Number(req.body.gstRate ?? 18);
@@ -176,7 +181,7 @@ router.post('/', productRules, validate, async (req, res) => {
     audit(req, { action: 'Product Rate Created', entityType: 'product_rate', entityId: product._id, entityName: product.productName, actionType: 'create', after: { rules: rules.length } });
     res.status(201).json({ status: 'success', data: { product } });
   } catch (error) {
-    if (error.code === 11000) return res.status(409).json({ status: 'error', code: 'DUPLICATE_CODE', message: 'Another product already has that product code' });
+    if (error.code === 11000) return res.status(409).json(duplicateProblem(error));
     console.error('Create product rate error:', error);
     res.status(500).json({ status: 'error', message: 'Server error while saving the product' });
   }
@@ -203,7 +208,7 @@ router.put('/:id', productRules, validate, async (req, res) => {
     audit(req, { action: 'Product Rate Updated', entityType: 'product_rate', entityId: existing._id, entityName: existing.productName, actionType: 'update', before, after: { rules: rules.length, gstRate }, severity: 'medium' });
     res.json({ status: 'success', data: { product: existing } });
   } catch (error) {
-    if (error.code === 11000) return res.status(409).json({ status: 'error', code: 'DUPLICATE_CODE', message: 'Another product already has that product code' });
+    if (error.code === 11000) return res.status(409).json(duplicateProblem(error));
     console.error('Update product rate error:', error);
     res.status(500).json({ status: 'error', message: 'Server error while saving the product' });
   }

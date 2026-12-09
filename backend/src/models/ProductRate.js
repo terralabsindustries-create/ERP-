@@ -58,6 +58,8 @@ const productRateSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 productRateSchema.index({ dataScope: 1, productCode: 1 }, { unique: true, partialFilterExpression: { productCode: { $type: 'string' } } });
+// One active product per stock item per business, enforced by the database as well as by the route.
+productRateSchema.index({ dataScope: 1, inventoryItemId: 1 }, { unique: true, partialFilterExpression: { inventoryItemId: { $type: 'objectId' }, isActive: true } });
 productRateSchema.index({ dataScope: 1, materialType: 1, productName: 1 });
 productRateSchema.index({ userId: 1, materialType: 1 });
 
