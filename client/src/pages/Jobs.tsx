@@ -89,6 +89,8 @@ export default function Jobs() {
   const [statusFilter, setStatusFilter] = useState("all");
   const [priorityFilter, setPriorityFilter] = useState("all");
   const [stageFilter, setStageFilter] = useState("all");
+  // "active" = not yet converted to an invoice; "converted" = billed job tickets.
+  const [billedTab, setBilledTab] = useState<"active" | "converted">("active");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [page, setPage] = useState(1);
@@ -158,6 +160,7 @@ export default function Jobs() {
         status: statusFilter !== "all" ? statusFilter : undefined,
         priority: priorityFilter !== "all" ? priorityFilter : undefined,
         stage: stageFilter !== "all" ? stageFilter : undefined,
+        billed: billedTab === "converted" ? "true" : "false",
         from: dateFrom || undefined,
         to: dateTo || undefined,
       }, controller.signal);
@@ -187,12 +190,12 @@ export default function Jobs() {
     apiClient.get<{ total: number; active: number; completed: number; billed: number | null }>("/jobs/stats/summary").then(setSummary).catch(() => undefined);
   };
 
-  useEffect(() => { setPage(1); }, [debouncedSearch, statusFilter, priorityFilter, stageFilter, dateFrom, dateTo]);
+  useEffect(() => { setPage(1); }, [debouncedSearch, statusFilter, priorityFilter, stageFilter, dateFrom, dateTo, billedTab]);
   useEffect(() => {
     fetchJobs();
     return () => requestRef.current?.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page, debouncedSearch, statusFilter, priorityFilter, stageFilter, dateFrom, dateTo]);
+  }, [page, debouncedSearch, statusFilter, priorityFilter, stageFilter, dateFrom, dateTo, billedTab]);
 
   const [deletingJobId, setDeletingJobId] = useState<string | null>(null);
   const handleDeleteJob = (jobId: string) => setDeletingJobId(jobId);
@@ -418,10 +421,26 @@ export default function Jobs() {
         </div>
       </div>
 
+      {/* Job tickets not yet invoiced vs. converted into an invoice */}
+      <div className="flex gap-1 border-b" role="tablist" aria-label="Job ticket sections">
+        {([["active", "Job Tickets"], ["converted", "Converted to Invoice"]] as const).map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            role="tab"
+            aria-selected={billedTab === key}
+            onClick={() => setBilledTab(key)}
+            className={`-mb-px border-b-2 px-4 py-2 text-sm font-medium transition-colors ${billedTab === key ? "border-primary text-foreground" : "border-transparent text-muted-foreground hover:text-foreground"}`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
       {/* Jobs Table */}
       <Card>
         <CardHeader className="pb-2">
-          <CardTitle className="text-sm">{filtersActive ? "Matching job tickets" : "All job tickets"}{loadedAt !== undefined && <span className="ml-2 font-normal text-muted-foreground">{totalMatching.toLocaleString("en-IN")}</span>}</CardTitle>
+          <CardTitle className="text-sm">{filtersActive ? "Matching job tickets" : billedTab === "converted" ? "Converted job tickets" : "Open job tickets"}{loadedAt !== undefined && <span className="ml-2 font-normal text-muted-foreground">{totalMatching.toLocaleString("en-IN")}</span>}</CardTitle>
         </CardHeader>
         <CardContent className="p-0">
           {loadError && loadedAt !== undefined && (

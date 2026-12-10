@@ -338,10 +338,6 @@ export function EditInvoiceDialog({ open, onOpenChange, invoice, onInvoiceUpdate
           <div className="space-y-4">
             <div className="flex items-center justify-between">
               <Label>Invoice Items</Label>
-              <Button type="button" onClick={addItem} size="sm">
-                <Plus className="h-4 w-4" />
-                Add Item
-              </Button>
             </div>
 
             {formData.items.map((item, index) => (
@@ -398,6 +394,13 @@ export function EditInvoiceDialog({ open, onOpenChange, invoice, onInvoiceUpdate
                 </CardContent>
               </Card>
             ))}
+
+            <div className="flex justify-end">
+              <Button type="button" onClick={addItem} size="sm">
+                <Plus className="h-4 w-4" />
+                Add Item
+              </Button>
+            </div>
           </div>
 
           {/* Notes */}

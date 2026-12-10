@@ -553,10 +553,6 @@ export function AdvancedCreateInvoiceDialog({
             <CardHeader>
               <CardTitle className="flex items-center justify-between">
                 <span>Invoice Items</span>
-                <Button type="button" onClick={addItem} size="sm">
-                  <Plus className="h-4 w-4" />
-                  Add Item
-                </Button>
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-4">
@@ -663,6 +659,13 @@ export function AdvancedCreateInvoiceDialog({
                   No inventory items added. A design charge can be invoiced on its own.
                 </div>
               )}
+
+              <div className="flex justify-end">
+                <Button type="button" onClick={addItem} size="sm">
+                  <Plus className="h-4 w-4" />
+                  Add Item
+                </Button>
+              </div>
             </CardContent>
           </Card>
 

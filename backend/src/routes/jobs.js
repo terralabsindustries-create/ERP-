@@ -134,6 +134,7 @@ router.get('/', protect, [
   query('from').optional({ values: 'falsy' }).isISO8601(),
   query('to').optional({ values: 'falsy' }).isISO8601(),
   query('overdue').optional({ values: 'falsy' }).isIn(['true', 'false']),
+  query('billed').optional({ values: 'falsy' }).isIn(['true', 'false']),
   query('sortBy').optional({ values: 'falsy' }).isIn(['createdAt', 'updatedAt', 'dueDate', 'title', 'priority', 'status']),
   query('sortOrder').optional({ values: 'falsy' }).isIn(['asc', 'desc']),
   query('page').optional({ values: 'falsy' }).isInt({ min: 1 }),
@@ -189,6 +190,12 @@ router.get('/', protect, [
       if (req.query.from) range.$gte = new Date(req.query.from);
       if (req.query.to) range.$lt = new Date(new Date(req.query.to).getTime() + (/^\d{4}-\d{2}-\d{2}$/.test(req.query.to) ? 864e5 : 0));
       and.push({ [field]: range });
+    }
+    // Converted (billed) job tickets: those with a live, non-cancelled invoice.
+    if (req.query.billed === 'true' || req.query.billed === 'false') {
+      const Invoice = require('../models/Invoice');
+      const billedIds = await Invoice.distinct('jobId', { ...orgScope(req.user), jobId: { $ne: null }, status: { $ne: 'cancelled' } });
+      and.push({ _id: req.query.billed === 'true' ? { $in: billedIds } : { $nin: billedIds } });
     }
     if (req.query.overdue === 'true') and.push({ ...metrics.UNFINISHED, dueDate: { $lt: metrics.startOfDay() } });
 
