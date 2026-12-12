@@ -106,8 +106,8 @@ export default function GstReports() {
   const rows: any[] = useMemo(() => {
     if (!r) return [];
     const map: Record<Section, any[]> = {
-      invoices: (r.gstr1.invoices as InvoiceRow[]).filter((i) => !drill || i.section === drill).map((i) => ({ ...i, sectionLabel: SECTION_LABEL[i.section] || i.section })),
-      gstinReview: r.gstr1.gstinReview,
+      invoices: ((r.gstr1.invoices ?? []) as InvoiceRow[]).filter((i) => !drill || i.section === drill).map((i) => ({ ...i, sectionLabel: SECTION_LABEL[i.section] || i.section })),
+      gstinReview: r.gstr1.gstinReview ?? [],
       b2b: r.gstr1.b2b, b2cl: r.gstr1.b2cl, b2cs: r.gstr1.b2cs, cdnr: r.gstr1.cdnr, cdnur: r.gstr1.cdnur, hsnB2B: r.gstr1.hsnB2B,
       hsnB2C: r.gstr1.hsnB2C, docs: r.gstr1.docs, sales: r.registers.sales, purchases: r.registers.purchases, notes: r.registers.notes, warnings: r.warnings,
     };
@@ -191,7 +191,7 @@ export default function GstReports() {
       ) : (
         <>
           <MetricBar metrics={metrics} loading={report.isLoading} />
-          {r && (
+          {r && sections.length > 0 && r.reconciliation?.gstr1NetOfNotes && r.reconciliation.gstr3bOutward && r.reconciliation.hsnNet && (
             <section aria-label="GSTR-1 sales classification" className="space-y-2">
               <div className="flex items-baseline justify-between gap-2">
                 <h2 className="text-sm font-semibold">GSTR-1 sales classification</h2>
@@ -232,7 +232,7 @@ export default function GstReports() {
               <Button variant="ghost" size="sm" onClick={() => setDrill(null)}>Show all invoices</Button>
             </div>
           )}
-          <ViewTabs<Section> value={section} onChange={(v) => { setSection(v); if (v !== "invoices") setDrill(null); }} tabs={TABS.map((t) => ({ ...t, count: r ? (t.value === "warnings" ? r.warnings.length : t.value === "gstinReview" ? new Set((r.gstr1.gstinReview as InvoiceRow[]).map((x) => x.invoiceNumber)).size || undefined : undefined) : undefined }))} />
+          <ViewTabs<Section> value={section} onChange={(v) => { setSection(v); if (v !== "invoices") setDrill(null); }} tabs={TABS.map((t) => ({ ...t, count: r ? (t.value === "warnings" ? r.warnings.length : t.value === "gstinReview" ? new Set(((r.gstr1.gstinReview ?? []) as InvoiceRow[]).map((x) => x.invoiceNumber)).size || undefined : undefined) : undefined }))} />
           <DataCard footer={r && <span>{r.disclaimer}</span>}>
             {report.isLoading ? (
               <div className="space-y-2 p-4" aria-busy="true">{[0, 1, 2, 3].map((i) => <div key={i} className="h-9 animate-pulse rounded bg-muted" />)}</div>
