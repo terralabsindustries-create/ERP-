@@ -517,9 +517,11 @@ export default function Jobs() {
                             ].filter(Boolean).join(' · ')}
                           </div>
                         )}
-                        {job.createdBy?.fullName && (
+                        {(job.createdBy?.fullName || job.createdAt) && (
                           <div className="text-xs text-muted-foreground">
-                            Created by: {job.createdBy.fullName}
+                            {job.createdBy?.fullName && <>Created by: {job.createdBy.fullName}</>}
+                            {job.createdBy?.fullName && job.createdAt && " · "}
+                            {job.createdAt && <>Created: {formatDate(job.createdAt)}</>}
                           </div>
                         )}
                       </td>
