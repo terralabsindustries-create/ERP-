@@ -145,7 +145,13 @@ async function buildGstReport(user, from, to, { hsnDigits } = {}) {
   const b2csMap = new Map();
   const nil = { taxable: 0, invoices: 0 };
   const hsn = { b2b: new Map(), b2c: new Map() };
-  const invoiceKind = new Map(); // invoiceId -> 'b2b' | 'b2cl' | 'b2cs'
+  const invoiceKind = new Map(); // invoiceId -> 'b2b' | 'b2cl' | 'b2cs' | 'review' (GSTIN to correct)
+  const KINDS = ['b2b', 'b2cl', 'b2cs', 'review'];
+  const emptyTax = () => ({ taxable: 0, igst: 0, cgst: 0, sgst: 0 });
+  const secInv = Object.fromEntries(KINDS.map((k) => [k, { ...emptyTax(), invoices: 0 }])); // taxed lines of invoices
+  const secNote = Object.fromEntries(KINDS.map((k) => [k, { ...emptyTax(), count: 0 }])); // signed: credit −, debit +
+  const invoiceList = []; // drill-down: one row per issued invoice, with the section it is reported in
+  const gstinReview = []; // invoices whose customer GSTIN is present but invalid
   let b2csInvoiceTaxable = 0;
   let b2csNoteTaxable = 0;
 
@@ -165,7 +171,8 @@ async function buildGstReport(user, from, to, { hsnDigits } = {}) {
   for (const inv of invoices) {
     const gstin = normalizeGstin(inv.customerGstNumber);
     const registered = !!gstin && isValidGstin(gstin);
-    if (gstin && !registered) warn('INVALID_GSTIN', `${inv.invoiceNumber}: customer GSTIN ${gstin} is not valid; reported as B2C.`, inv.invoiceNumber);
+    const gstinInvalid = !!gstin && !registered;
+    if (gstinInvalid) warn('INVALID_GSTIN', `${inv.invoiceNumber}: customer GSTIN ${gstin} is not valid. It is NOT reported as B2C — it is held under "GSTIN to correct" until the GSTIN is fixed.`, inv.invoiceNumber);
     let pos = stateCodeOf(inv.placeOfSupply) || (registered ? gstin.slice(0, 2) : null) || (!inv.isInterState ? homeState : null);
     if (!pos) warn('NO_PLACE_OF_SUPPLY', `${inv.invoiceNumber}: inter-state supply with no place of supply.`, inv.invoiceNumber);
     if (pos && homeState && (pos !== homeState) !== !!inv.isInterState) {
@@ -190,11 +197,29 @@ async function buildGstReport(user, from, to, { hsnDigits } = {}) {
     });
 
     const taxedRates = byRate(taxedParts);
-    if (registered) {
+    const taxedTotals = sumTax(taxedRates);
+    const kind = registered ? 'b2b' : gstinInvalid ? 'review' : inv.isInterState && inv.totalAmount > b2clLimitOn(inv.invoiceDate) ? 'b2cl' : 'b2cs';
+    const nilTaxable = zeroParts.reduce((x, p) => add(x, p.taxable), 0);
+    invoiceList.push({
+      invoiceId: String(inv._id), invoiceNumber: inv.invoiceNumber, invoiceDate: inv.invoiceDate, customerName: inv.customerName, customerGstin: gstin || '',
+      placeOfSupply: placeOfSupplyLabel(pos) || '', invoiceValue: round2(inv.totalAmount), isInterState: !!inv.isInterState,
+      section: taxedParts.length ? kind : 'nil', ...taxedTotals, totalTax: round2(taxedTotals.igst + taxedTotals.cgst + taxedTotals.sgst), nilTaxable,
+      issue: gstinInvalid ? 'Invalid GSTIN — correct it on the customer and invoice' : ''
+    });
+    if (taxedParts.length) {
+      const si = secInv[kind];
+      si.invoices += 1;
+      for (const k of ['taxable', 'igst', 'cgst', 'sgst']) si[k] = add(si[k], taxedTotals[k]);
+    }
+    if (kind === 'review') {
+      invoiceKind.set(String(inv._id), 'review');
+      for (const r of taxedRates) gstinReview.push({ invoiceNumber: inv.invoiceNumber, invoiceDate: inv.invoiceDate, customerName: inv.customerName, gstin, invoiceValue: round2(inv.totalAmount), placeOfSupply: placeOfSupplyLabel(pos) || '', issue: 'Invalid GSTIN', ...r });
+      taxedParts.forEach((p) => addHsn(hsn.b2c, p));
+    } else if (kind === 'b2b') {
       invoiceKind.set(String(inv._id), 'b2b');
       for (const r of taxedRates) b2b.push({ gstin, receiverName: inv.customerName, invoiceNumber: inv.invoiceNumber, invoiceDate: inv.invoiceDate, invoiceValue: round2(inv.totalAmount), placeOfSupply: placeOfSupplyLabel(pos) || '', reverseCharge: inv.reverseCharge ? 'Y' : 'N', invoiceType: 'Regular B2B', ...r });
       taxedParts.forEach((p) => addHsn(hsn.b2b, p));
-    } else if (inv.isInterState && inv.totalAmount > b2clLimitOn(inv.invoiceDate)) {
+    } else if (kind === 'b2cl') {
       invoiceKind.set(String(inv._id), 'b2cl');
       for (const r of taxedRates) b2cl.push({ invoiceNumber: inv.invoiceNumber, invoiceDate: inv.invoiceDate, invoiceValue: round2(inv.totalAmount), placeOfSupply: placeOfSupplyLabel(pos) || 'Not set', ...r });
       taxedParts.forEach((p) => addHsn(hsn.b2c, p));
@@ -208,6 +233,8 @@ async function buildGstReport(user, from, to, { hsnDigits } = {}) {
   // Notes issued in the period (cancelled notes are listed in Table 13 only).
   const cdnr = [];
   const cdnur = [];
+  const reviewNotes = [];
+  let zeroNoteTaxable = 0; // signed taxable of 0%-rated note lines (not in the HSN summary)
   const noteRegister = [];
   const issuedNotes = notes.filter((n) => n.status === 'issued');
   const originalIds = [...new Set(issuedNotes.map((n) => String(n.invoiceId)))].filter((id) => !invoiceKind.has(id));
@@ -216,7 +243,7 @@ async function buildGstReport(user, from, to, { hsnDigits } = {}) {
     const originals = await Invoice.find({ _id: { $in: originalIds }, ...scope }).select('customerGstNumber isInterState totalAmount invoiceDate').lean();
     for (const o of originals) {
       const g = normalizeGstin(o.customerGstNumber);
-      invoiceKind.set(String(o._id), g && isValidGstin(g) ? 'b2b' : o.isInterState && o.totalAmount > b2clLimitOn(o.invoiceDate) ? 'b2cl' : 'b2cs');
+      invoiceKind.set(String(o._id), g && isValidGstin(g) ? 'b2b' : g ? 'review' : o.isInterState && o.totalAmount > b2clLimitOn(o.invoiceDate) ? 'b2cl' : 'b2cs');
     }
   }
   const noteTotals = { credit: { taxable: 0, igst: 0, cgst: 0, sgst: 0 }, debit: { taxable: 0, igst: 0, cgst: 0, sgst: 0 } };
@@ -231,13 +258,18 @@ async function buildGstReport(user, from, to, { hsnDigits } = {}) {
     const pos = (kind === 'b2b' && gstin.slice(0, 2)) || (!n.isInterState ? homeState : null);
     const abs = byRate(parts.map((p) => ({ ...p, taxable: Math.abs(p.taxable), igst: Math.abs(p.igst), cgst: Math.abs(p.cgst), sgst: Math.abs(p.sgst) })));
     const t = sumTax(abs);
+    for (const r of abs) if (r.rate === 0) zeroNoteTaxable = add(zeroNoteTaxable, sign * r.taxable);
+    const sn = secNote[kind];
+    sn.count += 1;
+    for (const k of ['taxable', 'igst', 'cgst', 'sgst']) sn[k] = add(sn[k], sign * t[k]);
     const nt = noteTotals[n.noteType];
     Object.keys(nt).forEach((k) => { nt[k] = add(nt[k], t[k]); });
-    noteRegister.push({ noteNumber: n.noteNumber, noteType: n.noteType === 'credit' ? 'C' : 'D', noteDate: n.noteDate, invoiceNumber: n.invoiceNumber, invoiceDate: n.invoiceDate, customerName: n.customerName, customerGstin: gstin, reason: n.reason, noteValue: n.totalAmount, ...t, section: kind === 'b2b' ? 'CDNR' : kind === 'b2cl' ? 'CDNUR' : 'B2CS (netted)' });
+    noteRegister.push({ noteNumber: n.noteNumber, noteType: n.noteType === 'credit' ? 'C' : 'D', noteDate: n.noteDate, invoiceNumber: n.invoiceNumber, invoiceDate: n.invoiceDate, customerName: n.customerName, customerGstin: gstin, reason: n.reason, noteValue: n.totalAmount, ...t, section: kind === 'b2b' ? 'CDNR' : kind === 'b2cl' ? 'CDNUR' : kind === 'review' ? 'GSTIN to correct' : 'B2CS (netted)' });
     for (const r of abs) {
       const row = { noteNumber: n.noteNumber, noteType: n.noteType === 'credit' ? 'C' : 'D', noteDate: n.noteDate, originalInvoice: n.invoiceNumber, noteValue: n.totalAmount, ...r };
       if (kind === 'b2b') cdnr.push({ gstin, receiverName: n.customerName, placeOfSupply: placeOfSupplyLabel(pos) || '', ...row });
       else if (kind === 'b2cl') cdnur.push({ urType: 'B2CL', placeOfSupply: placeOfSupplyLabel(pos) || '', ...row });
+      else if (kind === 'review') reviewNotes.push({ ...row, gstin, receiverName: n.customerName, issue: 'Invalid GSTIN on the original invoice' });
       else { addB2cs(pos, r.rate, r, sign); b2csNoteTaxable = add(b2csNoteTaxable, r.taxable); }
     }
     parts.filter((p) => p.rate > 0).forEach((p) => addHsn(kind === 'b2b' ? hsn.b2b : hsn.b2c, p));
@@ -283,29 +315,61 @@ async function buildGstReport(user, from, to, { hsnDigits } = {}) {
     ...docsIssued(notes.filter((n) => n.noteType === 'debit').map((n) => ({ number: n.noteNumber, cancelled: n.status === 'cancelled' })), 'Debit Note')
   ];
 
-  // Reconciliation: every issued invoice lands in exactly one of B2B / B2CL /
-  // B2CS (its taxed lines) plus nil (its 0% lines), and those add back to the
-  // sales register. Notes are reconciled against the note register.
-  const sectionsTaxable = round2(b2b.reduce((t, r) => t + r.taxable, 0) + b2cl.reduce((t, r) => t + r.taxable, 0) + b2csInvoiceTaxable + nil.taxable);
-  const noteSections = round2([...cdnr, ...cdnur].reduce((t, r) => t + r.taxable, 0) + b2csNoteTaxable);
+  // Reconciliation. Every issued invoice lands in exactly one of B2B / B2CL / B2CS / "GSTIN to
+  // correct" (its taxed lines) plus nil (its 0% lines). Those add back to the sales register,
+  // the note sections add back to the note register, and — net of notes — the sections, the
+  // HSN summary and GSTR-3B 3.1(a) all carry the same taxable value and tax.
+  const sumInvoices = Object.values(secInv).reduce((t, x) => sumTax([t, x]), emptyTax());
+  const sumNotesSigned = Object.values(secNote).reduce((t, x) => sumTax([t, x]), emptyTax());
+  const gstr1Net = sumTax([sumInvoices, sumNotesSigned]);
+  const hsnNet = sumTax([...hsn.b2b.values(), ...hsn.b2c.values()]);
+  const b2csRows = [...b2csMap.values()];
+  const b2csTable = sumTax(b2csRows);
+  const b2csExpected = sumTax([secInv.b2cs, secNote.b2cs]);
+  const sectionsTaxable = round2(sumInvoices.taxable + nil.taxable);
+  const noteSections = round2([...cdnr, ...cdnur, ...reviewNotes].reduce((t, r) => t + r.taxable, 0) + b2csNoteTaxable);
+  const close = (x, y) => Math.abs(x - y) < 0.05;
+  const sameTax = (x, y) => ['taxable', 'igst', 'cgst', 'sgst'].every((k) => close(x[k], y[k]));
   const reconciliation = {
     salesRegisterTaxable: outward.taxable,
     sectionsTaxable,
     noteRegisterTaxable: round2(noteTotals.credit.taxable + noteTotals.debit.taxable),
     noteSectionsTaxable: noteSections,
     invoices: invoices.length,
-    classified: invoices.filter((i) => invoiceKind.has(String(i._id))).length
+    classified: invoices.filter((i) => invoiceKind.has(String(i._id))).length,
+    gstr1NetOfNotes: gstr1Net,
+    gstr3bOutward: taxedOutward,
+    hsnNet
   };
-  reconciliation.balanced = Math.abs(reconciliation.salesRegisterTaxable - sectionsTaxable) < 0.05
-    && Math.abs(reconciliation.noteRegisterTaxable - noteSections) < 0.05
-    && reconciliation.classified === invoices.length;
-  if (!reconciliation.balanced) warn('UNRECONCILED', 'GSTR-1 sections do not add back to the sales and note registers.');
+  const checks = {
+    salesRegister: close(reconciliation.salesRegisterTaxable, sectionsTaxable),
+    noteRegister: close(reconciliation.noteRegisterTaxable, noteSections),
+    allClassified: reconciliation.classified === invoices.length,
+    gstr3b: sameTax(gstr1Net, taxedOutward),
+    hsn: sameTax({ ...gstr1Net, taxable: round2(gstr1Net.taxable - zeroNoteTaxable) }, hsnNet),
+    b2csTable: sameTax(b2csTable, b2csExpected)
+  };
+  reconciliation.checks = checks;
+  reconciliation.balanced = Object.values(checks).every(Boolean);
+  if (!reconciliation.balanced) warn('UNRECONCILED', `GSTR-1 sections do not add back to the ${Object.entries(checks).filter(([, ok]) => !ok).map(([k]) => ({ salesRegister: 'sales register', noteRegister: 'note register', allClassified: 'classification', gstr3b: 'GSTR-3B summary', hsn: 'HSN summary', b2csTable: 'B2CS table' }[k])).join(', ')}.`);
+
+  // Section summary: counts and values per GSTR-1 section, notes shown net of credit notes.
+  const tot = (x) => ({ taxable: x.taxable, igst: x.igst, cgst: x.cgst, sgst: x.sgst, totalTax: round2(x.igst + x.cgst + x.sgst) });
+  const sections = [
+    { key: 'b2b', label: 'B2B', table: '4A', description: 'Registered buyers (valid GSTIN)', noteSection: 'CDNR' },
+    { key: 'b2cl', label: 'B2C Large', table: '5', description: `Inter-state, unregistered, invoice value above the limit (₹1,00,000 from 1 Aug 2024; ₹2,50,000 before)`, noteSection: 'CDNUR' },
+    { key: 'b2cs', label: 'B2C Small', table: '7', description: 'All other unregistered supplies, by place of supply and rate', noteSection: 'netted' },
+    { key: 'review', label: 'GSTIN to correct', table: 'Not reported yet', description: 'A GSTIN is entered but is not valid — fix it; not reported as B2C', noteSection: 'held' }
+  ].map((d) => ({ ...d, invoices: secInv[d.key].invoices, ...tot(secInv[d.key]), notes: { count: secNote[d.key].count, ...tot(secNote[d.key]) }, net: tot(sumTax([secInv[d.key], secNote[d.key]])) }));
+  const nilInvoices = invoiceList.filter((i) => i.nilTaxable || i.section === 'nil').length;
+  sections.push({ key: 'nil', label: 'Nil / exempt', table: '8', description: '0%-rated lines and No-GST invoices', invoices: nilInvoices, taxable: nil.taxable, igst: 0, cgst: 0, sgst: 0, totalTax: 0, notes: { count: 0, ...tot(emptyTax()) }, net: tot({ ...emptyTax(), taxable: nil.taxable }) });
 
   const hsnRows = (m) => [...m.values()].sort((a, b) => a.hsn.localeCompare(b.hsn) || a.rate - b.rate);
   return {
     period: { from, to },
     business: { gstin: ownGstin || null, state: placeOfSupplyLabel(homeState) },
     gstr1: {
+      sections, invoices: invoiceList, gstinReview, gstinReviewNotes: reviewNotes,
       b2b, b2cl, b2cs: [...b2csMap.values()].filter((r) => r.taxable || r.igst || r.cgst || r.sgst), cdnr, cdnur,
       nil: { taxable: nil.taxable, invoices: nil.invoices, classification: 'Nil-rated / exempt / non-GST — confirm classification' },
       hsnB2B: hsnRows(hsn.b2b), hsnB2C: hsnRows(hsn.b2c), docs
