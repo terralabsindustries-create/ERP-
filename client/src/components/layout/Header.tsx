@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import { PLANS_ENABLED } from "@/lib/features";
-import { Search, Users, Briefcase, FileText, Loader2, Plus, ChevronRight, LogOut, Settings, ShieldCheck, History, CreditCard } from "lucide-react";
+import { Search, Users, Briefcase, FileText, Loader2, Plus, ChevronRight, LogOut, Settings, ShieldCheck, History, CreditCard, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SidebarTrigger } from "@/components/ui/sidebar";
@@ -19,6 +19,7 @@ import { findPage } from "./navigation";
 import { ThemeToggle } from "./ThemeToggle";
 import { NotificationBell } from "./NotificationBell";
 import { cn } from "@/lib/utils";
+import { useAppMode } from "@/lib/appMode";
 
 interface CustomerSearchResult {
   id?: string;
@@ -58,6 +59,7 @@ const EMPTY_SEARCH_RESULTS: SearchResults = { customers: [], jobs: [], quotation
 
 export function Header() {
   const { user, signOut, hasPermission } = useAuth();
+  const { setMode } = useAppMode(user?.id);
   const navigate = useNavigate();
   const location = useLocation();
   const page = findPage(location.pathname);
@@ -339,6 +341,9 @@ export function Header() {
             </Button>
           )}
 
+          <Button variant="outline" size="sm" className="hidden gap-1.5 sm:inline-flex" onClick={() => setMode("ai")}>
+            <Sparkles className="h-4 w-4 text-primary" />AI mode
+          </Button>
           <ThemeToggle />
 
           <NotificationBell />

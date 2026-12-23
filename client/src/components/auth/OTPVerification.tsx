@@ -1,3 +1,4 @@
+import { markModeChoicePending } from "@/lib/appMode";
 import React, { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { BrandLogo } from "@/components/brand/BrandMark";
@@ -128,6 +129,8 @@ export function OTPVerification({
 
         // Load the new account into AuthContext so the app treats them as
         // signed in.
+        // Ask which mode (normal / AI) once the app opens.
+        markModeChoicePending();
         await refreshUser();
 
         toast({

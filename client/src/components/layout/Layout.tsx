@@ -1,6 +1,10 @@
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { AppSidebar } from "./AppSidebar";
 import { Header } from "./Header";
+import { useAuth } from "@/contexts/AuthContext";
+import { useAppMode } from "@/lib/appMode";
+import { ModeChooser } from "@/components/mode/ModeChooser";
+import { AIShell } from "@/components/ai/AIShell";
 import { PLANS_ENABLED } from "@/lib/features";
 import { PlanPromptDialog } from "@/components/subscription/PlanPromptDialog";
 
@@ -9,6 +13,19 @@ interface LayoutProps {
 }
 
 export function Layout({ children }: LayoutProps) {
+  const { user } = useAuth();
+  const { mode } = useAppMode(user?.id);
+
+  if (mode === "ai") {
+    return (
+      <SidebarProvider>
+        <AIShell>{children}</AIShell>
+        <ModeChooser />
+        {PLANS_ENABLED && <PlanPromptDialog />}
+      </SidebarProvider>
+    );
+  }
+
   return (
     <SidebarProvider>
       <a
@@ -26,6 +43,7 @@ export function Layout({ children }: LayoutProps) {
           </main>
         </div>
       </div>
+      <ModeChooser />
       {PLANS_ENABLED && <PlanPromptDialog />}
     </SidebarProvider>
   );
