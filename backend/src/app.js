@@ -209,6 +209,8 @@ guarded('/api/credit-notes', require('./routes/creditNotes'), {
 });
 // Global search: every section is filtered by the caller's own permissions inside the route.
 guarded('/api/search', require('./routes/search'), { read: AUTHENTICATED, write: () => false });
+// AI-mode assistant: read-only, answers only from what the caller may see (checked per tool).
+guarded('/api/ai', require('./routes/ai'), { read: AUTHENTICATED, write: AUTHENTICATED });
 // GST working papers: GSTR-1 sections, GSTR-3B summary, registers, exports.
 guarded('/api/gst-reports', require('./routes/gstReports'), { read: ['Reports', 'Accounts'], write: () => false });
 // Customer and supplier statements; the route checks the module permissions itself.

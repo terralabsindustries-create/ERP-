@@ -7,9 +7,12 @@ import { useAppMode } from "@/lib/appMode";
 import { resolveIntent, SUGGESTIONS, type IntentMatch, type IntentPage } from "@/lib/aiIntents";
 import { useSpeechRecognition } from "@/hooks/useSpeechRecognition";
 import { findPage } from "@/components/layout/navigation";
+import apiClient, { type ApiError } from "@/lib/apiClient";
+import { AIBlocks, type AIBlock } from "./AIBlocks";
 import { cn } from "@/lib/utils";
 
-interface Reply { text: string; options: IntentMatch[] }
+interface Reply { text: string; options: IntentMatch[]; blocks?: AIBlock[] }
+interface AskResponse { reply: string; navigate?: { href: string; title: string } | null; blocks?: AIBlock[] }
 
 /**
  * AI mode: no sidebar. The home screen is an orb and a box; whatever is asked
@@ -25,6 +28,7 @@ export function AIShell({ children }: { children: React.ReactNode }) {
   const [reply, setReply] = useState<Reply | null>(null);
   const [busy, setBusy] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const history = useRef<{ role: "user" | "assistant"; text: string }[]>([]);
   const atHome = pathname === "/";
   const first = (user?.fullName || "").split(" ")[0];
 
@@ -41,19 +45,33 @@ export function AIShell({ children }: { children: React.ReactNode }) {
     setReply({ text: `Opened ${m.page.title}.`, options: [] });
   }, [navigate]);
 
-  const ask = useCallback(async (raw: string) => {
-    const q = raw.trim();
-    if (!q) return;
-    setText("");
-    setBusy(true);
-    // Small pause so the answer reads as a response, not a jump.
-    await new Promise((r) => setTimeout(r, 250));
+  // Built-in page matching: used when the server assistant is off or down.
+  const askLocally = useCallback((q: string) => {
     const result = resolveIntent(q, canOpen);
-    setBusy(false);
     if (result.best) open(result.best);
     else if (result.alternatives.length) setReply({ text: "Which one did you mean?", options: result.alternatives });
     else setReply({ text: "I couldn't find a page for that. Try a name like “invoices”, “paper stock” or “customers”.", options: [] });
   }, [canOpen, open]);
+
+  const ask = useCallback(async (raw: string) => {
+    const q = raw.trim();
+    if (!q) return;
+    setText("");
+    setReply(null);
+    setBusy(true);
+    try {
+      const data = await apiClient.post<AskResponse>("/ai/ask", { message: q, history: history.current.slice(-6) });
+      history.current.push({ role: "user", text: q }, { role: "assistant", text: data.reply });
+      if (data.navigate?.href) navigate(data.navigate.href);
+      setReply({ text: data.reply, options: [], blocks: data.blocks ?? [] });
+    } catch (e) {
+      const err = e as ApiError;
+      if (err.code === "AI_RATE_LIMITED") setReply({ text: err.message, options: [] });
+      else askLocally(q); // not set up, offline or failing: still get to the right page
+    } finally {
+      setBusy(false);
+    }
+  }, [navigate, askLocally]);
 
   const speech = useSpeechRecognition(ask);
 
@@ -150,7 +168,7 @@ export function AIShell({ children }: { children: React.ReactNode }) {
           </div>
           <div className="w-full">{bar}</div>
           <p className="min-h-5 text-sm text-muted-foreground" aria-live="polite">{hint}</p>
-          {reply && <ReplyView reply={reply} onPick={(m) => open(m)} />}
+          {reply && <div className="w-full max-w-2xl"><ReplyView reply={reply} onPick={(m) => open(m)} onOpen={navigate} /></div>}
           <div className="flex max-w-2xl flex-wrap justify-center gap-2">
             {SUGGESTIONS.map((s) => (
               <button key={s} type="button" onClick={() => void ask(s)}
@@ -164,10 +182,15 @@ export function AIShell({ children }: { children: React.ReactNode }) {
         <>
           <main id="main-content" tabIndex={-1} className="min-h-0 min-w-0 flex-1 overflow-auto focus:outline-none print:overflow-visible">{children}</main>
           <div data-app-chrome className="shrink-0 border-t border-border bg-background/90 px-4 py-3 backdrop-blur print:hidden">
-            {(reply?.options.length || hint) ? (
-              <div className="mx-auto mb-2 flex max-w-2xl flex-col items-center gap-2" aria-live="polite">
+            {(reply || hint) ? (
+              <div className="mx-auto mb-3 flex max-h-[50vh] max-w-2xl flex-col items-center gap-2 overflow-auto" aria-live="polite">
                 {hint && <p className="text-sm text-muted-foreground">{hint}</p>}
-                {reply && reply.options.length > 0 && <ReplyView reply={reply} onPick={(m) => open(m)} />}
+                {reply && (
+                  <div className="relative w-full">
+                    <button type="button" onClick={() => setReply(null)} className="absolute right-0 top-0 text-xs text-muted-foreground hover:text-foreground" aria-label="Dismiss answer">Dismiss</button>
+                    <ReplyView reply={reply} onPick={(m) => open(m)} onOpen={navigate} />
+                  </div>
+                )}
               </div>
             ) : null}
             {bar}
@@ -178,10 +201,11 @@ export function AIShell({ children }: { children: React.ReactNode }) {
   );
 }
 
-function ReplyView({ reply, onPick }: { reply: Reply; onPick: (m: IntentMatch) => void }) {
+function ReplyView({ reply, onPick, onOpen }: { reply: Reply; onPick: (m: IntentMatch) => void; onOpen: (href: string) => void }) {
   return (
-    <div className="flex max-w-2xl flex-col items-center gap-2 text-center" aria-live="polite">
-      <p className="text-sm text-foreground">{reply.text}</p>
+    <div className="flex w-full flex-col items-center gap-3 text-center" aria-live="polite">
+      <p className="max-w-xl text-sm text-foreground">{reply.text}</p>
+      {reply.blocks && reply.blocks.length > 0 && <AIBlocks blocks={reply.blocks} onOpen={onOpen} />}
       {reply.options.length > 0 && (
         <div className="flex flex-wrap justify-center gap-2">
           {reply.options.map((m) => (
