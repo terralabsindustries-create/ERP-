@@ -80,3 +80,87 @@ test('an upstream failure is a 502, not a crash', async () => {
   axios.post.mockRejectedValueOnce(new Error('boom'));
   expect((await ask(a.tokens.admin, 'hi')).status).toBe(502);
 });
+
+describe('actions need an explicit confirmation', () => {
+  const Customer = require('../src/models/Customer');
+  const propose = async (token, input) => {
+    axios.post.mockResolvedValueOnce(toolUse('propose_action', input)).mockResolvedValueOnce(say('Shall I add him?'));
+    return ask(token, 'add customer Ravi');
+  };
+
+  test('proposing changes nothing; confirming runs the real API as the caller, once', async () => {
+    axios.request.mockImplementation(jest.requireActual('axios').request);
+    const res = await propose(a.tokens.admin, { action: 'create_customer', params: { name: 'Ravi Nair', phone: '9876543210' }, summary: 'Add Ravi Nair' });
+    const block = res.body.data.blocks[0];
+    expect(block.type).toBe('confirm');
+    expect(block.details).toEqual([{ label: 'Name', value: 'Ravi Nair' }, { label: 'Phone', value: '9876543210' }]);
+    expect(await Customer.countDocuments({ name: 'Ravi Nair' })).toBe(0);
+
+    const done = await request(app).post('/api/ai/confirm').set(auth(a.tokens.admin)).send({ token: block.token });
+    expect(done.body.data.ok).toBe(true);
+    const saved = await Customer.findOne({ name: 'Ravi Nair' });
+    expect(saved.dataScope).toBe(a.dataScope);
+
+    const again = await request(app).post('/api/ai/confirm').set(auth(a.tokens.admin)).send({ token: block.token });
+    expect(again.body.data.ok).toBe(false);
+    expect(await Customer.countDocuments({ name: 'Ravi Nair' })).toBe(1);
+  });
+
+  test('a login without the permission cannot even propose', async () => {
+    const res = await propose(a.tokens.staff1, { action: 'create_customer', params: { name: 'Nope' }, summary: 'x' });
+    expect(res.body.data.blocks).toEqual([]);
+  });
+
+  test('another login cannot use someone else\'s confirmation', async () => {
+    const res = await propose(a.tokens.admin, { action: 'create_customer', params: { name: 'Stolen' }, summary: 'x' });
+    const out = await request(app).post('/api/ai/confirm').set(auth(a.tokens.manager)).send({ token: res.body.data.blocks[0].token });
+    expect(out.body.data.ok).toBe(false);
+    expect(await Customer.countDocuments({ name: 'Stolen' })).toBe(0);
+  });
+
+  test('a tampered token is refused', async () => {
+    const out = await request(app).post('/api/ai/confirm').set(auth(a.tokens.admin)).send({ token: 'abc.def.ghi' });
+    expect(out.body.data.ok).toBe(false);
+  });
+});
+
+describe('voice', () => {
+  afterEach(() => { delete process.env.SARVAM_API_KEY; delete global.fetch.mock; });
+  const realFetch = global.fetch;
+  afterAll(() => { global.fetch = realFetch; });
+
+  test('status reports what is set up', async () => {
+    process.env.SARVAM_API_KEY = 'k';
+    const res = await request(app).get('/api/ai/status').set(auth(a.tokens.admin));
+    expect(res.body.data).toEqual({ assistant: true, voice: true });
+  });
+
+  test('503 VOICE_NOT_CONFIGURED without a Sarvam key', async () => {
+    const s = await request(app).post('/api/ai/speak').set(auth(a.tokens.admin)).send({ text: 'hello' });
+    expect(s.status).toBe(503);
+    expect(s.body.code).toBe('VOICE_NOT_CONFIGURED');
+    const t = await request(app).post('/api/ai/transcribe').set(auth(a.tokens.admin)).set('Content-Type', 'audio/webm').send(Buffer.alloc(500, 1));
+    expect(t.status).toBe(503);
+  });
+
+  test('transcribe sends the audio to Sarvam with Malayalam and returns the text', async () => {
+    process.env.SARVAM_API_KEY = 'k';
+    global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ transcript: 'എത്ര ഇൻവോയ്സ് ബാക്കിയുണ്ട്' }) });
+    const res = await request(app).post('/api/ai/transcribe?lang=ml').set(auth(a.tokens.admin)).set('Content-Type', 'audio/webm;codecs=opus').send(Buffer.alloc(500, 1));
+    expect(res.body.data).toEqual({ text: 'എത്ര ഇൻവോയ്സ് ബാക്കിയുണ്ട്', lang: 'ml' });
+    const [url, init] = global.fetch.mock.calls[0];
+    expect(url).toBe('https://api.sarvam.ai/speech-to-text');
+    expect(init.headers['api-subscription-key']).toBe('k');
+    expect(init.body.get('language_code')).toBe('ml-IN');
+  });
+
+  test('speak picks Malayalam for Malayalam text, strips markdown, returns audio', async () => {
+    process.env.SARVAM_API_KEY = 'k';
+    global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ audios: ['QUJD'] }) });
+    const res = await request(app).post('/api/ai/speak').set(auth(a.tokens.admin)).send({ text: '**നമസ്കാരം** 😀 https://x.y' });
+    expect(res.body.data).toEqual({ audio: 'QUJD', mime: 'audio/mpeg', lang: 'ml' });
+    const sent = JSON.parse(global.fetch.mock.calls[0][1].body);
+    expect(sent.language_code).toBe('ml-IN');
+    expect(sent.text).toBe('നമസ്കാരം');
+  });
+});

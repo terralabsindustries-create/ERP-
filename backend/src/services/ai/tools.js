@@ -7,6 +7,7 @@ const { orgScope } = require('../../utils/accessScope');
 const { jobScope } = require('../../utils/jobAccess');
 const invoiceViews = require('../../utils/invoiceViews');
 const { PAGES } = require('../../config/aiPages');
+const { ACTIONS, propose } = require('./actions');
 
 /*
   What the assistant can do. Every tool is read-only and runs as the caller:
@@ -41,6 +42,27 @@ const TOOLS = [
       const page = allowedPages(user).find((p) => p.href === href);
       if (!page) return { result: { error: 'That page does not exist or this login cannot open it.' } };
       return { result: { opened: page.title }, navigate: { href: page.href, title: page.title } };
+    }
+  },
+  {
+    name: 'propose_action',
+    description: 'Propose a change for the person to confirm: add a customer (create_customer: name, phone?, email?, company?) or move a job to another stage (update_job_status: jobId from list_jobs, jobTitle, status). Nothing happens until they confirm; after calling this, tell them briefly what you will do and ask them to confirm. Never claim it is done.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: Object.keys(ACTIONS) },
+        params: { type: 'object', description: 'Fields of the action.' },
+        summary: { type: 'string', description: 'One short sentence, in the person\'s language, saying what will be done.' }
+      },
+      required: ['action', 'params', 'summary']
+    },
+    async run(user, { action, params, summary }) {
+      const p = propose(user, action, params);
+      if (p.error) return { result: { error: p.error } };
+      return {
+        result: { awaiting_confirmation: true },
+        block: { type: 'confirm', title: p.title, summary: String(summary || p.title).slice(0, 300), token: p.token, details: p.details }
+      };
     }
   },
   {
@@ -191,6 +213,7 @@ const TOOLS = [
         Job.find(query).select('title status priority dueDate customerId').populate('customerId', 'name company').sort({ dueDate: 1, createdAt: -1 }).limit(limitOf(input.limit)).lean(),
         Job.countDocuments(query)
       ]);
+      const ids = rows.map((j) => String(j._id));
       const data = rows.map((j) => ({
         title: j.title || '',
         customer: j.customerId?.name || j.customerId?.company || '',
@@ -199,7 +222,7 @@ const TOOLS = [
         due: day(j.dueDate)
       }));
       return {
-        result: { total, shown: data.length, jobs: data },
+        result: { total, shown: data.length, jobs: data.map((j, i) => ({ id: ids[i], ...j })) },
         block: {
           type: 'table', title: `Jobs (${status.replace(/_/g, ' ')})`, total, href: '/jobs',
           columns: [{ key: 'title', label: 'Job' }, { key: 'customer', label: 'Customer' }, { key: 'status', label: 'Stage' }, { key: 'priority', label: 'Priority' }, { key: 'due', label: 'Due' }],

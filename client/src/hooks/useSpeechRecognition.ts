@@ -25,7 +25,7 @@ const MAX_RESUMES = 5;
  * this keeps listening (continuous) and decides the sentence is done itself:
  * after a pause of END_OF_SPEECH_MS, or when the person taps stop.
  */
-export function useSpeechRecognition(onFinal: (text: string) => void, lang = "en-IN") {
+export function useSpeechRecognition(onFinal: (text: string, lang: "ml" | "en") => void, lang = "en-IN") {
   const [listening, setListening] = useState(false);
   const [transcript, setTranscript] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -91,7 +91,7 @@ export function useSpeechRecognition(onFinal: (text: string) => void, lang = "en
         setListening(false);
         const sentence = heard.trim();
         setTranscript("");
-        if (sentence) finalRef.current(sentence);
+        if (sentence) finalRef.current(sentence, /[\u0D00-\u0D7F]/.test(sentence) ? "ml" : "en");
         else if (!fatal) setError("I didn't hear anything. Tap the mic and try again.");
       };
       recRef.current = rec;
@@ -110,5 +110,5 @@ export function useSpeechRecognition(onFinal: (text: string) => void, lang = "en
 
   useEffect(() => () => { clearTimer(); recRef.current?.abort(); }, []);
 
-  return { supported, listening, transcript, error, start, stop };
+  return { supported, listening, processing: false, transcript, error, level: 0, start, stop };
 }

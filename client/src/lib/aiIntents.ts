@@ -17,52 +17,52 @@ export interface IntentPage {
 }
 
 const KEYWORDS: Record<string, string[]> = {
-  "/": ["home", "dashboard", "overview", "summary", "today", "kpi", "business"],
-  "/production": ["production", "board", "kanban", "press", "floor", "work in progress", "wip"],
-  "/calendar": ["calendar", "schedule", "deadline", "due date", "events"],
-  "/customers": ["customer", "customers", "client", "clients", "party", "parties", "buyer"],
+  "/": ["home", "dashboard", "overview", "summary", "today", "kpi", "business", "ഡാഷ്ബോർഡ്", "ഹോം", "ഇന്നത്തെ കണക്ക്"],
+  "/production": ["production", "board", "kanban", "press", "floor", "work in progress", "wip", "പ്രൊഡക്ഷൻ", "ബോർഡ്"],
+  "/calendar": ["calendar", "schedule", "deadline", "due date", "events", "കലണ്ടർ", "ഷെഡ്യൂൾ"],
+  "/customers": ["customer", "customers", "client", "clients", "party", "parties", "buyer", "കസ്റ്റമർ", "ഉപഭോക്താവ്", "ഇടപാടുകാർ", "പാർട്ടി"],
   "/estimator": ["estimate", "estimator", "costing", "calculate price", "price calculator"],
-  "/quotations": ["quotation", "quotations", "quote", "quotes", "proposal"],
-  "/sales-orders": ["sales order", "sales orders", "orders", "order"],
+  "/quotations": ["quotation", "quotations", "quote", "quotes", "proposal", "ക്വട്ടേഷൻ", "ക്വോട്ട്"],
+  "/sales-orders": ["sales order", "sales orders", "orders", "order", "ഓർഡർ"],
   "/product-rates": ["rate", "rates", "pricing", "price list", "products", "product"],
   "/discounts": ["discount", "discounts", "offer", "coupon"],
   "/portal": ["portal", "customer portal", "share link"],
   "/emergency-orders": ["rush", "urgent", "emergency", "express"],
-  "/jobs": ["job", "jobs", "ticket", "tickets", "job card", "job tickets"],
+  "/jobs": ["job", "jobs", "ticket", "tickets", "job card", "job tickets", "ജോബ്", "ജോലി", "ജോബ് ടിക്കറ്റ്"],
   "/walk-in-jobs": ["walk in", "walkin", "counter", "counter jobs", "retail"],
-  "/proofing": ["proof", "proofing", "approval", "artwork"],
+  "/proofing": ["proof", "proofing", "approval", "artwork", "പ്രൂഫ്"],
   "/designer-timer": ["design time", "designer", "timer", "design hours"],
-  "/delivery": ["delivery", "dispatch", "shipping", "courier", "deliver"],
-  "/invoices": ["invoice", "invoices", "bill", "bills", "billing", "sales"],
+  "/delivery": ["delivery", "dispatch", "shipping", "courier", "deliver", "ഡെലിവറി", "ഡിസ്പാച്ച്"],
+  "/invoices": ["invoice", "invoices", "bill", "bills", "billing", "sales", "ഇൻവോയ്സ്", "ബിൽ", "ബില്ല്"],
   "/recurring-invoices": ["recurring", "subscription invoice", "repeat invoice", "monthly invoice"],
   "/bill-review": ["bill review", "review bills", "approve invoice", "approvals"],
-  "/payments": ["payment", "payments", "paid", "received"],
+  "/payments": ["payment", "payments", "paid", "received", "പേയ്മെന്റ്", "പണം", "പേയ്‌മെന്റ്"],
   "/payment-collections": ["collection", "collections", "collect", "cash collection"],
   "/collection-verification": ["day end", "verification", "verify collection", "closing"],
-  "/payment-reminders": ["reminder", "reminders", "overdue", "outstanding", "dues", "pending payment"],
-  "/accounts": ["account", "accounts", "ledger", "books", "accounting", "general ledger", "balance"],
+  "/payment-reminders": ["reminder", "reminders", "overdue", "outstanding", "dues", "pending payment", "ബാക്കി", "കുടിശ്ശിക", "റിമൈൻഡർ"],
+  "/accounts": ["account", "accounts", "ledger", "books", "accounting", "general ledger", "balance", "അക്കൗണ്ട്", "കണക്ക്"],
   "/account-reconciliation": ["reconcile", "reconciliation", "bank statement"],
   "/gstin-audit": ["gstin", "gst audit", "gst number"],
   "/tally": ["tally", "export tally"],
   "/costs": ["cost", "costs", "profit", "margin", "profitability"],
-  "/reports": ["report", "reports", "analytics", "insights", "statistics"],
-  "/gst-reports": ["gst", "gst return", "gstr", "tax return", "tax"],
-  "/inventory": ["inventory", "stock", "paper", "materials", "paper stock", "warehouse"],
-  "/vendors": ["vendor", "vendors", "supplier", "suppliers"],
-  "/purchase-orders": ["purchase order", "purchase orders", "po", "buy"],
-  "/purchase-bills": ["purchase bill", "purchase bills", "supplier bill", "expenses"],
+  "/reports": ["report", "reports", "analytics", "insights", "statistics", "റിപ്പോർട്ട്"],
+  "/gst-reports": ["gst", "gst return", "gstr", "tax return", "tax", "ജിഎസ്ടി", "ടാക്സ്"],
+  "/inventory": ["inventory", "stock", "paper", "materials", "paper stock", "warehouse", "സ്റ്റോക്ക്", "പേപ്പർ", "സാധനങ്ങൾ"],
+  "/vendors": ["vendor", "vendors", "supplier", "suppliers", "വിതരണക്കാർ", "സപ്ലയർ"],
+  "/purchase-orders": ["purchase order", "purchase orders", "po", "buy", "പർച്ചേസ് ഓർഡർ"],
+  "/purchase-bills": ["purchase bill", "purchase bills", "supplier bill", "expenses", "പർച്ചേസ് ബിൽ"],
   "/team": ["team", "team overview", "everyone", "staff overview"],
-  "/staff": ["staff", "tasks", "task", "todo", "to do", "assignments"],
-  "/employees": ["employee", "employees", "hr", "human resources", "people"],
-  "/attendance": ["attendance", "present", "absent", "punch", "check in"],
-  "/leaves": ["leave", "leaves", "time off", "vacation", "holiday"],
-  "/payroll": ["payroll", "salary", "salaries", "wages", "payslip"],
-  "/users": ["user", "users", "roles", "role", "permissions", "access", "login"],
-  "/whatsapp": ["whatsapp", "message", "messages", "chat"],
+  "/staff": ["staff", "tasks", "task", "todo", "to do", "assignments", "സ്റ്റാഫ്", "ടാസ്ക്", "ജോലിക്കാർ"],
+  "/employees": ["employee", "employees", "hr", "human resources", "people", "ജീവനക്കാർ", "എംപ്ലോയി"],
+  "/attendance": ["attendance", "present", "absent", "punch", "check in", "ഹാജർ", "അറ്റൻഡൻസ്"],
+  "/leaves": ["leave", "leaves", "time off", "vacation", "holiday", "ലീവ്", "അവധി"],
+  "/payroll": ["payroll", "salary", "salaries", "wages", "payslip", "ശമ്പളം", "പേറോൾ"],
+  "/users": ["user", "users", "roles", "role", "permissions", "access", "login", "യൂസർ", "ഉപയോക്താവ്"],
+  "/whatsapp": ["whatsapp", "message", "messages", "chat", "വാട്സ്ആപ്പ്", "വാട്സാപ്പ്"],
   "/hsn-codes": ["hsn", "hsn code"],
   "/hsn-defaults": ["hsn defaults", "sac defaults"],
   "/sac-codes": ["sac", "sac code"],
-  "/settings": ["setting", "settings", "preferences", "company profile", "configure"],
+  "/settings": ["setting", "settings", "preferences", "company profile", "configure", "സെറ്റിംഗ്സ്", "ക്രമീകരണം"],
   "/activity-log": ["activity", "activity log", "audit", "history", "logs"],
   "/subscription": ["plan", "billing plan", "upgrade", "subscribe"],
 };
@@ -89,10 +89,11 @@ export const INTENT_PAGES: IntentPage[] = [
 
 const FILLER = new Set([
   "show", "me", "open", "go", "to", "take", "pull", "up", "the", "a", "an", "please", "my", "all", "of", "for",
-  "page", "screen", "view", "see", "display", "get", "give", "i", "want", "need", "can", "you", "let", "us", "let's", "check", "find", "list", "what", "is", "are", "whats", "what's",
+  "page", "screen", "view", "see", "display", "get", "give", "i", "want", "need", "കാണിക്കൂ", "തുറക്കൂ", "കാണിക്കുക", "തുറക്കുക", "എനിക്ക്", "ഒന്ന", "ഒന്ന്", "വേണം", "പറയൂ", "can", "you", "let", "us", "let's", "check", "find", "list", "what", "is", "are", "whats", "what's",
 ]);
 
-const normalise = (s: string) => s.toLowerCase().replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
+const normalise = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}\p{M}\s]/gu, " ").replace(/\s+/g, " ").trim();
+const isMalayalam = (s: string) => /[\u0D00-\u0D7F]/.test(s);
 const stem = (w: string) => (w.length > 3 && w.endsWith("s") ? w.slice(0, -1) : w);
 
 export interface IntentMatch { page: IntentPage; score: number }
@@ -128,7 +129,8 @@ export function resolveIntent(
       const k = normalise(kw);
       if (!k) continue;
       if (contentPhrase === k) score += 40;
-      else if (` ${phrase} `.includes(` ${k} `)) score += 20 + k.split(" ").length * 6;
+      // Malayalam words take endings (ഇൻവോയ്സ് → ഇൻവോയ്സുകൾ, the final virama becomes a vowel sign), so match the stem.
+      else if (isMalayalam(k) ? phrase.includes(k.replace(/\u0D4D$/, "")) : ` ${phrase} `.includes(` ${k} `)) score += 20 + k.split(" ").length * 6;
       else if (k.split(" ").every((w) => contentStems.has(stem(w)))) score += 14;
     }
     if (score > 0) matches.push({ page, score });
