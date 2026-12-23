@@ -63,6 +63,26 @@ export interface OwnerOverview {
   };
 }
 
+export interface OwnerUserDirectory {
+  type: 'all' | 'admins' | 'subusers';
+  search: string;
+  page: number;
+  limit: number;
+  total: number;
+  totalPages: number;
+  users: {
+    id: string;
+    fullName: string;
+    email: string;
+    business: string;
+    businessAdmin: { id: string; fullName: string; email: string } | null;
+    role: string;
+    accessRoleName: string | null;
+    status: 'active' | 'disabled' | 'invited';
+    lastActivity: string | null;
+  }[];
+}
+
 interface ApiResponse<T = any> {
   status: 'success' | 'error';
   message?: string;
@@ -1800,6 +1820,11 @@ class ApiClient {
   // Carbon platform owner: aggregate usage and subscription analytics only.
   async getOwnerOverview() {
     return this.get<OwnerOverview>('/owner/overview');
+  }
+
+  async getOwnerUsers(type: OwnerUserDirectory['type'], search: string, page: number) {
+    const query = new URLSearchParams({ type, search, page: String(page), limit: '25' });
+    return this.get<OwnerUserDirectory>(`/owner/users?${query}`);
   }
 
   // Roles: named permission sets (backend/src/routes/accessRoles.js)

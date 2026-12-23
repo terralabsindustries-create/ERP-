@@ -1,4 +1,5 @@
 const User = require('../models/User');
+const mongoose = require('mongoose');
 const SubscriptionPurchase = require('../models/SubscriptionPurchase');
 const { entitlementFrom } = require('./subscriptionService');
 const { ownerIdSet } = require('../utils/carbonOwner');
@@ -12,7 +13,7 @@ const monthOf = (value) => {
 };
 const monthIndex = (year, month) => year * 12 + month - 1;
 
-/** Aggregate-only platform report. No business names, emails or individual users leave this service. */
+/** Aggregate-only platform report. Individual accounts are served by the separate, paginated owner-only endpoint. */
 async function overview(now = Date.now()) {
   const owners = ownerIdSet();
   const [allUsers, purchases] = await Promise.all([
@@ -96,4 +97,73 @@ async function overview(now = Date.now()) {
   };
 }
 
-module.exports = { overview };
+const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const boundedInteger = (value, fallback, maximum) => {
+  const number = Number(value);
+  return Number.isFinite(number) ? Math.min(maximum, Math.max(1, Math.floor(number))) : fallback;
+};
+
+/** A bounded directory for the platform owner. Never select credentials or tokens. */
+async function listUsers({ type = 'all', search = '', page = 1, limit = 25 } = {}) {
+  const safeType = ['all', 'admins', 'subusers'].includes(type) ? type : 'all';
+  const safePage = boundedInteger(page, 1, 1000000);
+  const safeLimit = boundedInteger(limit, 25, 100);
+  const ownerIds = [...ownerIdSet()];
+  const excluded = ownerIds.length ? { _id: { $nin: ownerIds.map((id) => {
+    return mongoose.isValidObjectId(id) ? new mongoose.Types.ObjectId(id) : id;
+  }) } } : {};
+  const filter = { ...excluded };
+  if (safeType === 'admins') filter.role = 'admin';
+  if (safeType === 'subusers') filter.role = { $ne: 'admin' };
+  const term = String(search).trim().slice(0, 100);
+  if (term) {
+    const pattern = new RegExp(escapeRegex(term), 'i');
+    const matchingBusinessAdmins = await User.find({ role: 'admin', companyName: pattern, ...excluded })
+      .select('dataScope').lean();
+    const matchingScopes = matchingBusinessAdmins.map((admin) => admin.dataScope).filter(Boolean);
+    filter.$or = [{ fullName: pattern }, { email: pattern }, { companyName: pattern }, { role: pattern }];
+    if (matchingScopes.length) filter.$or.push({ dataScope: { $in: matchingScopes } });
+  }
+
+  const [total, rows] = await Promise.all([
+    User.countDocuments(filter),
+    User.find(filter)
+      .select('_id fullName email companyName role accessRoleName dataScope createdBy status isActive lastLogin lastSeenAt invitation.invitedBy')
+      .sort({ createdAt: -1, _id: -1 })
+      .skip((safePage - 1) * safeLimit)
+      .limit(safeLimit)
+      .lean()
+  ]);
+  const scopes = [...new Set(rows.map((row) => row.dataScope).filter(Boolean))];
+  const adminIds = [...new Set(rows.filter((row) => !row.dataScope).map((row) => String(row.createdBy || row.invitation?.invitedBy || '')).filter(Boolean))];
+  const admins = await User.find({
+    role: 'admin',
+    ...excluded,
+    $or: [{ dataScope: { $in: scopes } }, { _id: { $in: adminIds } }]
+  }).select('_id fullName email companyName dataScope').sort({ createdAt: 1, _id: 1 }).lean();
+  const adminByScope = new Map();
+  const adminById = new Map();
+  for (const admin of admins) {
+    if (admin.dataScope && !adminByScope.has(admin.dataScope)) adminByScope.set(admin.dataScope, admin);
+    adminById.set(String(admin._id), admin);
+  }
+  return {
+    type: safeType, search: term, page: safePage, limit: safeLimit, total,
+    totalPages: Math.max(1, Math.ceil(total / safeLimit)),
+    users: rows.map((row) => {
+      const admin = row.role === 'admin' ? row :
+        (row.dataScope ? adminByScope.get(row.dataScope) : adminById.get(String(row.createdBy || row.invitation?.invitedBy || '')));
+      const lastActivity = Math.max(time(row.lastLogin), time(row.lastSeenAt));
+      return {
+        id: String(row._id), fullName: row.fullName, email: row.email,
+        business: admin?.companyName || row.companyName || 'Unassigned',
+        businessAdmin: admin && row.role !== 'admin' ? { id: String(admin._id), fullName: admin.fullName, email: admin.email } : null,
+        role: row.role, accessRoleName: row.accessRoleName || null,
+        status: row.status === 'invited' ? 'invited' : row.isActive === false ? 'disabled' : 'active',
+        lastActivity: lastActivity ? new Date(lastActivity).toISOString() : null
+      };
+    })
+  };
+}
+
+module.exports = { overview, listUsers };

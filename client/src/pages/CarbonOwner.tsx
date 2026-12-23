@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Navigate, useNavigate } from 'react-router-dom';
 import { LogOut, RefreshCw } from 'lucide-react';
@@ -7,17 +8,38 @@ import { MetricBar } from '@/components/data';
 import { PageShell } from '@/components/layout/PageShell';
 import { Button } from '@/components/ui/button';
 import { useAuth } from '@/contexts/AuthContext';
-import apiClient from '@/lib/apiClient';
+import apiClient, { type OwnerUserDirectory } from '@/lib/apiClient';
 
 const count = (n?: number) => (n ?? 0).toLocaleString('en-IN');
 const money = (paise?: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2 }).format((paise ?? 0) / 100);
 const monthLabel = (period: string) => new Date(`${period}-01T00:00:00Z`).toLocaleDateString('en-IN', { month: 'short', year: 'numeric', timeZone: 'UTC' });
+const activityLabel = (value: string | null) => value
+  ? new Date(value).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Kolkata' })
+  : 'Never';
+const directoryTabs: { type: OwnerUserDirectory['type']; label: string }[] = [
+  { type: 'all', label: 'All users' },
+  { type: 'admins', label: 'Business super admins' },
+  { type: 'subusers', label: 'Sub-users' }
+];
 
-/** Aggregate platform analytics only. This account has no ERP workspace navigation. */
+/** Platform-owner analytics and read-only user directory. This account has no ERP workspace navigation. */
 export default function CarbonOwner() {
   const { user, signOut } = useAuth();
   const navigate = useNavigate();
+  const [directoryType, setDirectoryType] = useState<OwnerUserDirectory['type']>('all');
+  const [searchInput, setSearchInput] = useState('');
+  const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
+  useEffect(() => {
+    const timer = window.setTimeout(() => { setSearch(searchInput.trim()); setPage(1); }, 300);
+    return () => window.clearTimeout(timer);
+  }, [searchInput]);
   const q = useQuery({ queryKey: ['owner', 'overview'], queryFn: () => apiClient.getOwnerOverview(), enabled: !!user?.isCarbonOwner, refetchInterval: 60_000 });
+  const directory = useQuery({
+    queryKey: ['owner', 'users', directoryType, search, page],
+    queryFn: () => apiClient.getOwnerUsers(directoryType, search, page),
+    enabled: !!user?.isCarbonOwner
+  });
   if (!user?.isCarbonOwner) return <Navigate to="/" replace />;
   const d = q.data;
   const t = d?.totals;
@@ -28,7 +50,7 @@ export default function CarbonOwner() {
       <BrandLogo />
       <div className="flex items-center gap-2">
         <span className="hidden text-sm text-muted-foreground sm:inline">Platform analytics</span>
-        <Button variant="outline" size="sm" onClick={() => q.refetch()} disabled={q.isFetching}><RefreshCw className={q.isFetching ? 'animate-spin' : ''} />Refresh</Button>
+        <Button variant="outline" size="sm" onClick={() => { q.refetch(); directory.refetch(); }} disabled={q.isFetching || directory.isFetching}><RefreshCw className={q.isFetching || directory.isFetching ? 'animate-spin' : ''} />Refresh</Button>
         <Button variant="ghost" size="sm" onClick={async () => { await signOut(); navigate('/auth', { replace: true }); }}><LogOut />Sign out</Button>
       </div>
     </header>
@@ -45,6 +67,41 @@ export default function CarbonOwner() {
           { label: 'Active users · 30 days', value: count(t?.activeUsers30d), tone: 'success' }
         ]} />
       </section>
+
+      <section className="space-y-3" aria-label="Platform user directory">
+        <div>
+          <h2 className="text-lg font-semibold">Platform user directory</h2>
+          <p className="text-sm text-muted-foreground">Read-only business accounts. Platform-owner logins are excluded.</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {directoryTabs.map((tab) => <Button key={tab.type} size="sm" variant={directoryType === tab.type ? 'default' : 'outline'} onClick={() => { setDirectoryType(tab.type); setPage(1); }}>{tab.label}</Button>)}
+          <input aria-label="Search platform users" type="search" value={searchInput} onChange={(event) => setSearchInput(event.target.value)} placeholder="Search name, email, business or role" className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm sm:ml-auto sm:w-72" />
+        </div>
+        {directory.error && <ErrorState error={directory.error} onRetry={() => directory.refetch()} retrying={directory.isFetching} what="platform users" />}
+        <div className="overflow-x-auto rounded-xl border bg-card shadow-card">
+          <table className="w-full min-w-[850px] text-left text-sm">
+            <thead className="bg-muted text-xs text-muted-foreground"><tr>
+              <th className="px-4 py-3">User</th><th className="px-4 py-3">Business</th><th className="px-4 py-3">Role</th><th className="px-4 py-3">Account status</th><th className="px-4 py-3">Last activity (IST)</th>
+            </tr></thead>
+            <tbody className="divide-y">
+              {directory.data?.users.map((entry) => <tr key={entry.id}>
+                <td className="px-4 py-3"><div className="font-medium">{entry.fullName}</div><div className="text-xs text-muted-foreground">{entry.email}</div></td>
+                <td className="px-4 py-3"><div>{entry.business}</div>{entry.businessAdmin && <div className="text-xs text-muted-foreground">Admin: {entry.businessAdmin.fullName}</div>}</td>
+                <td className="px-4 py-3 capitalize">{entry.role === 'admin' ? 'Business super admin' : entry.accessRoleName || entry.role}</td>
+                <td className="px-4 py-3 capitalize">{entry.status}</td>
+                <td className="px-4 py-3">{activityLabel(entry.lastActivity)}</td>
+              </tr>)}
+              {!directory.isFetching && !directory.error && directory.data?.users.length === 0 && <tr><td colSpan={5} className="px-4 py-8 text-center text-muted-foreground">No users found.</td></tr>}
+              {directory.isFetching && !directory.data && <tr><td colSpan={5} className="px-4 py-8 text-center text-muted-foreground">Loading users…</td></tr>}
+            </tbody>
+          </table>
+        </div>
+        {directory.data && <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-muted-foreground">
+          <span>{count(directory.data.total)} users · Page {count(directory.data.page)} of {count(directory.data.totalPages)}</span>
+          <div className="flex gap-2"><Button size="sm" variant="outline" disabled={page <= 1 || directory.isFetching} onClick={() => setPage((value) => value - 1)}>Previous</Button><Button size="sm" variant="outline" disabled={page >= directory.data.totalPages || directory.isFetching} onClick={() => setPage((value) => value + 1)}>Next</Button></div>
+        </div>}
+      </section>
+
       <section className="space-y-3" aria-label="Subscriptions">
         <h2 className="text-lg font-semibold">Subscriptions</h2>
         <MetricBar loading={!d} metrics={[

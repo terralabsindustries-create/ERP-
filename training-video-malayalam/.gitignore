@@ -1,0 +1,7 @@
+.venv/
+node_modules/
+.work/
+.demo-run/
+assets/screens/
+assets/voice/
+out/*.mp4

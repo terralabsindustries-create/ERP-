@@ -25,5 +25,6 @@ const handle = (fn) => async (req, res) => {
 };
 
 router.get('/overview', handle(() => owner.overview()));
+router.get('/users', handle((req) => owner.listUsers(req.query)));
 
 module.exports = router;
