@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from "react";
-import { STAGES, crossesProofGate } from "@/lib/printWorkflow";
+import { crossesProofGate } from "@/lib/printWorkflow";
+import { useJobStages } from "@/hooks/useJobStages";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { matchItems, SuggestionPopover } from "@/components/ui/suggestion-popover";
@@ -220,6 +221,7 @@ export function CreateJobDialog({
   // disabled, so a second Enter can never send a second job.
   const submittingRef = useRef(false);
   const { toast } = useToast();
+  const { statusStages } = useJobStages();
 
   useEffect(() => {
     if (open) {
@@ -1038,7 +1040,7 @@ export function CreateJobDialog({
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    {STAGES.map((stage) => (
+                    {statusStages.map((stage) => (
                       // Proof Approved and later need an approved proof: use "Update Status" on the job, which checks it.
                       <SelectItem key={stage.status} value={stage.status} disabled={crossesProofGate(editingJob?.status || "inquiry", stage.status) && stage.status !== formData.status}>{stage.label}</SelectItem>
                     ))}

@@ -243,6 +243,17 @@ const settingsSchema = new mongoose.Schema({
     }]
   },
 
+  // Production board stages (utils/jobStages.js). Empty means the built-in board.
+  jobStages: [{
+    _id: false,
+    key: String,
+    base: String,
+    label: String,
+    color: String,
+    hidden: Boolean
+  }],
+  preProductionLabel: { type: String, trim: true, maxlength: 40 },
+
   // Theme Settings
   theme: {
     primaryColor: { type: String, default: '#3b82f6' },

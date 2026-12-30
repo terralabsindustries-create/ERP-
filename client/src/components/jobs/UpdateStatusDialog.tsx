@@ -4,7 +4,8 @@ import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
-import { STAGES, crossesProofGate } from "@/lib/printWorkflow";
+import { crossesProofGate } from "@/lib/printWorkflow";
+import { useJobStages } from "@/hooks/useJobStages";
 import { ProofGatePanel, type ProofGateState } from "@/components/jobs/ProofGatePanel";
 import { useToast } from "@/hooks/use-toast";
 import apiClient from "@/lib/apiClient";
@@ -17,9 +18,6 @@ interface UpdateStatusDialogProps {
   onStatusUpdated?: () => void;
 }
 
-// Every stage of the print workflow, in shop-floor order.
-const statusOptions = STAGES.map((stage) => ({ value: stage.status, label: stage.label }));
-
 export function UpdateStatusDialog({
   jobId,
   currentStatus,
@@ -28,6 +26,9 @@ export function UpdateStatusDialog({
   onStatusUpdated
 }: UpdateStatusDialogProps) {
   const { toast } = useToast();
+  const { statusStages } = useJobStages();
+  // Every job status, under the business's names and in its board order.
+  const statusOptions = statusStages.map((stage) => ({ value: stage.status, label: stage.label }));
   const [newStatus, setNewStatus] = useState(currentStatus);
   const [notes, setNotes] = useState("");
   const [loading, setLoading] = useState(false);

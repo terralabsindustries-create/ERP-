@@ -1,3 +1,4 @@
+import type { JobStageConfig } from "@/lib/jobStages";
 import { printPdf, saveFile, type PdfFile, type PrintOutcome } from "./printPdf";
 import { emitDataChanged } from './dataEvents';
 
@@ -476,8 +477,15 @@ class ApiClient {
     return this.delete(`/jobs/${id}`);
   }
 
-  async updateJobStatus(id: string, status: string, remarks?: string, exemption?: { reason: string }) {
-    return this.post(`/jobs/${id}/update-status`, { status, remarks, ...(exemption ? { skipProof: true, skipProofReason: exemption.reason } : {}) });
+  /** `boardStage`: an added board stage's key, "" for the standard stage, left out to keep it. */
+  async updateJobStatus(id: string, status: string, remarks?: string, exemption?: { reason: string }, boardStage?: string) {
+    return this.post(`/jobs/${id}/update-status`, { status, remarks, boardStage, ...(exemption ? { skipProof: true, skipProofReason: exemption.reason } : {}) });
+  }
+  async getJobStages() {
+    return this.get<JobStageConfig>('/settings/job-stages');
+  }
+  async saveJobStages(config: JobStageConfig) {
+    return this.put<JobStageConfig>('/settings/job-stages', config);
   }
   async getJobProofStatus(id: string) {
     return this.get<JobProofStatus>(`/jobs/${id}/proof-status`);

@@ -439,7 +439,7 @@ router.get('/stats/summary', protect, async (req, res) => {
 //          counts per stage (utils/jobMetrics.js — the one definition both
 //          screens use), every open job as a card, and the latest deliveries.
 // @access  Private (Jobs and the other job readers, see app.js)
-const BOARD_FIELDS = 'title status priority dueDate customerId customerName printSpecs.paperType printSpecs.gsm printSpecs.lamination printSpecs.finishing printSpecs.quantity printSpecs.printSize printSpecs.lines.product assignedTo.handlerName createdAt updatedAt';
+const BOARD_FIELDS = 'title status boardStage priority dueDate customerId customerName printSpecs.paperType printSpecs.gsm printSpecs.lamination printSpecs.finishing printSpecs.quantity printSpecs.printSize printSpecs.lines.product assignedTo.handlerName createdAt updatedAt';
 const BOARD_LIMIT = 2000;
 router.get('/board', protect, async (req, res) => {
   try {
@@ -1040,6 +1040,15 @@ router.post('/:id/update-status', protect, requirePermission('Jobs: Change Statu
 ], validate, async (req, res) => {
   try {
     const { status, remarks } = req.body;
+    // The business's own board stage (utils/jobStages.js). Left out: not touched. Empty: back to the built-in stage.
+    const boardStage = req.body.boardStage === undefined ? undefined : String(req.body.boardStage || '');
+    if (boardStage) {
+      const { businessSettings } = require('../utils/businessSettings');
+      const stages = (await businessSettings(req.user)).jobStages || [];
+      if (!stages.some((s) => s.key === boardStage && s.base === status)) {
+        return res.status(400).json({ status: 'error', code: 'UNKNOWN_STAGE', message: 'That board stage no longer exists. Refresh the page.' });
+      }
+    }
 
     const findQuery = { $and: [{ _id: req.params.id }, jobWorkScope(req.user)] };
     const job = await Job.findOne(findQuery);
@@ -1049,6 +1058,13 @@ router.post('/:id/update-status', protect, requirePermission('Jobs: Change Statu
         status: 'error',
         message: 'Job not found'
       });
+    }
+
+    // Between stages that share a status, only the column changes: no new history, gate or completion date.
+    if (boardStage !== undefined && job.status === status) {
+      job.boardStage = boardStage || undefined;
+      await job.save();
+      return res.json({ status: 'success', message: 'Job moved', data: { job } });
     }
 
     const approvalProblem = salesOrderApprovalProblem(job, status);
@@ -1067,6 +1083,7 @@ router.post('/:id/update-status', protect, requirePermission('Jobs: Change Statu
       await require('../utils/audit').audit(req, { action: 'Proof Approval Skipped', entityType: 'job', entityId: job._id, entityName: job.title, actionType: 'update', severity: 'high', after: { reason: gate.reason }, protected: true });
     }
     job.status = status;
+    job.boardStage = boardStage || undefined;
     
     // Add to flow history if status change affects flow stage
     const flowStageMap = {

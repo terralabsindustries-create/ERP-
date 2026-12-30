@@ -1,8 +1,9 @@
 import { cn } from "@/lib/utils";
-import { getStage, PRIORITY_STYLES } from "@/lib/printWorkflow";
+import { PRIORITY_STYLES } from "@/lib/printWorkflow";
+import { useJobStages } from "@/hooks/useJobStages";
 
 export function JobStatusBadge({ status, className }: { status?: string; className?: string }) {
-  const stage = getStage(status);
+  const stage = useJobStages().getStage(status);
   return (
     <span
       className={cn(
@@ -11,7 +12,7 @@ export function JobStatusBadge({ status, className }: { status?: string; classNa
       )}
       title={stage.description}
     >
-      <span className={cn("h-1.5 w-1.5 rounded-full", stage.dot)} />
+      <span className={cn("h-1.5 w-1.5 rounded-full", !stage.color && stage.dot)} style={{ backgroundColor: stage.color }} />
       {stage.label}
     </span>
   );

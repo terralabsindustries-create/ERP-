@@ -244,6 +244,9 @@ const jobSchema = new mongoose.Schema({
     }],
     default: undefined
   },
+  // Key of the business's own board stage the job sits in (utils/jobStages.js);
+  // unset when it is in the built-in stage named by `status`.
+  boardStage: { type: String, maxlength: 24 },
   // Flow tracking
   flowStage: {
     type: String,
@@ -298,6 +301,12 @@ const jobSchema = new mongoose.Schema({
   timestamps: true,
   toJSON: { virtuals: true },
   toObject: { virtuals: true }
+});
+
+// A status changed from anywhere else takes the job out of the business's own stage.
+jobSchema.pre('save', function (next) {
+  if (!this.isNew && this.isModified('status') && !this.isModified('boardStage')) this.boardStage = undefined;
+  next();
 });
 
 // Indexes

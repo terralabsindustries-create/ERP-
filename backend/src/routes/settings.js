@@ -4,6 +4,7 @@ const { validate } = require('../middleware/validate');
 const Settings = require('../models/Settings');
 const { settingsOwnerId, businessSettings } = require('../utils/businessSettings');
 const ActivityLog = require('../models/ActivityLog');
+const { parseStages, MAX_LABEL } = require('../utils/jobStages');
 const { protect, authorize } = require('../middleware/auth');
 
 const { gstinError, normalizeGstin } = require('../utils/gstin');
@@ -54,6 +55,9 @@ router.put('/', protect, settingsValidation, validate, async (req, res) => {
     delete updateData._id;
     delete updateData.createdAt;
     delete updateData.updatedAt;
+    // The board has its own checked route below.
+    delete updateData.jobStages;
+    delete updateData.preProductionLabel;
 
     const settings = await Settings.updateSettings(await settingsOwnerId(req.user), updateData);
 
@@ -399,6 +403,58 @@ router.put('/integrations', protect, async (req, res) => {
       status: 'error',
       message: 'Server error while updating integration settings'
     });
+  }
+});
+
+const boardConfig = (settings) => ({
+  stages: settings.jobStages || [],
+  preProductionLabel: settings.preProductionLabel || ''
+});
+
+// @route   GET /api/settings/job-stages
+// @desc    The business's production board stages (everyone who signs in sees the same names)
+// @access  Private
+router.get('/job-stages', protect, async (req, res) => {
+  try {
+    res.json({ status: 'success', data: boardConfig(await businessSettings(req.user)) });
+  } catch (error) {
+    console.error('Get job stages error:', error);
+    res.status(500).json({ status: 'error', message: 'Server error while loading the board stages' });
+  }
+});
+
+// @route   PUT /api/settings/job-stages
+// @desc    Rename, recolour, reorder, hide, add or remove board stages. An empty list restores the built-in board.
+// @access  Private (Settings: Edit, see app.js)
+router.put('/job-stages', protect, async (req, res) => {
+  try {
+    const { stages, error } = parseStages(req.body.stages);
+    const preProductionLabel = String(req.body.preProductionLabel || '').trim();
+    if (error || preProductionLabel.length > MAX_LABEL) {
+      return res.status(400).json({ status: 'error', message: error || `Stage names can be at most ${MAX_LABEL} characters` });
+    }
+    const ownerId = await settingsOwnerId(req.user);
+    await Settings.getOrCreateSettings(ownerId);
+    const settings = await Settings.updateSettings(ownerId, { jobStages: stages, preProductionLabel });
+
+    await ActivityLog.logActivity({
+      action: 'Production Stages Updated',
+      description: 'Production board stages changed',
+      entityType: 'system',
+      entityId: settings._id,
+      entityName: 'Production Board',
+      performedBy: req.user._id,
+      performedByName: req.user.fullName,
+      actionType: 'update',
+      severity: 'low',
+      userId: req.user._id,
+      dataScope: req.user.dataScope,
+    });
+
+    res.json({ status: 'success', data: boardConfig(settings) });
+  } catch (error) {
+    console.error('Update job stages error:', error);
+    res.status(500).json({ status: 'error', message: 'Server error while saving the board stages' });
   }
 });
 

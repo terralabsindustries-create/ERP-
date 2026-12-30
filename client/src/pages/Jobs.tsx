@@ -6,7 +6,8 @@ const PAGE_SIZE = 25;
 import { StatCard } from "@/components/common/StatTile";
 import { useSearchParams } from "react-router-dom";
 import { JobStatusBadge, PriorityBadge } from "@/components/jobs/JobStatusBadge";
-import { dueState, formatINR, STAGES } from "@/lib/printWorkflow";
+import { dueState, formatINR } from "@/lib/printWorkflow";
+import { useJobStages } from "@/hooks/useJobStages";
 import { invoiceState } from "@/lib/invoiceStatus";
 import { deliveryState, type JobDelivery } from "@/lib/deliveryStatus";
 import {
@@ -115,6 +116,7 @@ export default function Jobs() {
   const [invoiceToEdit, setInvoiceToEdit] = useState<any>(null);
   const [showEditInvoiceDialog, setShowEditInvoiceDialog] = useState(false);
   const { toast } = useToast();
+  const { statusStages } = useJobStages();
   const { hasPermission, user } = useAuth();
   // Mirrors backend/src/utils/jobAccess.js: a designer is shown the job tickets they created.
   const ownJobsOnly = user?.role === "designer" && !user?.canViewAllData;
@@ -380,7 +382,7 @@ export default function Jobs() {
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="all">All stages</SelectItem>
-            {STAGES.map((stage) => (
+            {statusStages.map((stage) => (
               <SelectItem key={stage.status} value={stage.status}>{stage.label}</SelectItem>
             ))}
             <SelectItem value="cancelled">Cancelled</SelectItem>

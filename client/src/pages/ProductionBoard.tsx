@@ -9,6 +9,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Settings2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -32,18 +33,16 @@ import { cn } from "@/lib/utils";
 import {
   crossesProofGate,
   dueState,
-  getStage,
-  nextStage,
   PHASES,
   PRE_PRODUCTION_COLUMN,
-  PRE_PRODUCTION_STAGE,
   PRE_PRODUCTION_STATUSES,
   PRIORITY_STYLES,
   SHOP_FLOOR_STATUSES,
-  STAGES,
   type Phase,
-  type Stage,
 } from "@/lib/printWorkflow";
+import { preProductionStage, stageKeyOf, type BoardStage } from "@/lib/jobStages";
+import { useJobStages } from "@/hooks/useJobStages";
+import { CustomizeStagesDialog } from "@/components/production/CustomizeStagesDialog";
 
 type View = "floor" | "all";
 
@@ -67,6 +66,9 @@ export default function ProductionBoard() {
   const ownJobsOnly = user?.role === "designer" && !user?.canViewAllData;
   const { toast } = useToast();
   const canMove = hasPermission("Jobs: Change Status");
+  const canCustomize = hasPermission("Settings: Edit");
+  const { stages, getStage, preProductionLabel, save: saveStages } = useJobStages();
+  const [customizing, setCustomizing] = useState(false);
 
   const [jobs, setJobs] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -120,11 +122,6 @@ export default function ProductionBoard() {
     }
   }, [loading, focusStage, view]);
 
-  const columns: Stage[] = useMemo(
-    () => (view === "floor" ? [PRE_PRODUCTION_STAGE, ...STAGES.filter((s) => SHOP_FLOOR_STATUSES.includes(s.status))] : STAGES),
-    [view]
-  );
-
   const filtered = useMemo(() => {
     const term = search.trim().toLowerCase();
     return jobs.filter((job) => {
@@ -138,10 +135,8 @@ export default function ProductionBoard() {
 
   const byStage = useMemo(() => {
     const map: Record<string, any[]> = {};
-    for (const s of STAGES) map[s.status] = [];
-    for (const job of filtered) {
-      if (map[job.status]) map[job.status].push(job);
-    }
+    for (const s of stages) map[s.key] = [];
+    for (const job of filtered) map[stageKeyOf(job, stages)]?.push(job);
     const rank = { urgent: 0, high: 1, medium: 2, low: 3 } as Record<string, number>;
     for (const key of Object.keys(map)) {
       map[key].sort((a, b) => {
@@ -156,9 +151,23 @@ export default function ProductionBoard() {
     // Delivered work piles up forever; the board only needs the latest.
     map.delivered = map.delivered.slice(0, 15);
     // Enquiries and quotes stay visible on the shop-floor view in one column.
-    map[PRE_PRODUCTION_COLUMN] = PRE_PRODUCTION_STATUSES.flatMap((st) => map[st] || []);
+    map[PRE_PRODUCTION_COLUMN] = stages.filter((s) => PRE_PRODUCTION_STATUSES.includes(s.status)).flatMap((s) => map[s.key]);
     return map;
-  }, [filtered]);
+  }, [filtered, stages]);
+
+  // A stage removed from the board stays while it still holds jobs, so none disappear.
+  const columns: BoardStage[] = useMemo(() => {
+    const shown = stages.filter((s) => !s.hidden || byStage[s.key].length > 0);
+    return view === "floor"
+      ? [preProductionStage(preProductionLabel), ...shown.filter((s) => SHOP_FLOOR_STATUSES.includes(s.status))]
+      : shown;
+  }, [view, stages, byStage, preProductionLabel]);
+
+  /** The stage after the job's own, in the board's order. */
+  const nextStageFor = (job: any): BoardStage | null => {
+    const i = stages.findIndex((s) => s.key === stageKeyOf(job, stages));
+    return i < 0 ? null : stages.slice(i + 1).find((s) => !s.hidden) || null;
+  };
 
   const openCount = totals?.open ?? 0;
   const overdue = totals?.overdue ?? 0;
@@ -166,15 +175,16 @@ export default function ProductionBoard() {
   const rush = totals?.rush ?? 0;
 
   // A move into Proof Approved (or later) from before it shows the proof check first.
-  const [gateMove, setGateMove] = useState<{ job: any; status: string } | null>(null);
+  const [gateMove, setGateMove] = useState<{ job: any; stage: BoardStage } | null>(null);
   const [gateState, setGateState] = useState<ProofGateState>({ ready: false });
   const [gateBusy, setGateBusy] = useState(false);
   const confirmGateMove = async () => {
     if (!gateMove) return;
     setGateBusy(true);
     try {
-      await apiClient.updateJobStatus(jobId(gateMove.job), gateMove.status, `Moved to ${getStage(gateMove.status).label} on the production board`, gateState.exemption);
-      toast({ title: "Job moved", description: `${gateMove.job.title} → ${getStage(gateMove.status).label}` });
+      const { job, stage } = gateMove;
+      await apiClient.updateJobStatus(jobId(job), stage.status, `Moved to ${stage.label} on the production board`, gateState.exemption, stage.custom ? stage.key : "");
+      toast({ title: "Job moved", description: `${job.title} → ${stage.label}` });
       setGateMove(null);
       fetchJobs();
     } catch (error: any) {
@@ -182,17 +192,21 @@ export default function ProductionBoard() {
     } finally { setGateBusy(false); }
   };
 
-  const moveJob = async (job: any, status: string) => {
-    if (!canMove || job.status === status) return;
-    if (crossesProofGate(job.status, status)) { setGateState({ ready: false }); setGateMove({ job, status }); return; }
-    const previous = job.status;
-    setJobs((list) => list.map((j) => (jobId(j) === jobId(job) ? { ...j, status } : j)));
+  /** `target` is null to cancel the job. */
+  const moveJob = async (job: any, target: BoardStage | null) => {
+    const status = target ? target.status : "cancelled";
+    const boardStage = target?.custom ? target.key : "";
+    const label = target ? target.label : "Cancelled";
+    if (!canMove || (target ? stageKeyOf(job, stages) === target.key : job.status === status)) return;
+    if (target && crossesProofGate(job.status, status)) { setGateState({ ready: false }); setGateMove({ job, stage: target }); return; }
+    const previous = { status: job.status, boardStage: job.boardStage };
+    setJobs((list) => list.map((j) => (jobId(j) === jobId(job) ? { ...j, status, boardStage } : j)));
     try {
-      await apiClient.updateJobStatus(jobId(job), status, `Moved to ${getStage(status).label} on the production board`);
-      toast({ title: "Job moved", description: `${job.title} → ${getStage(status).label}` });
+      await apiClient.updateJobStatus(jobId(job), status, `Moved to ${label} on the production board`, undefined, boardStage);
+      toast({ title: "Job moved", description: `${job.title} → ${label}` });
       fetchJobs(); // stage totals follow the move
     } catch (error: any) {
-      setJobs((list) => list.map((j) => (jobId(j) === jobId(job) ? { ...j, status: previous } : j)));
+      setJobs((list) => list.map((j) => (jobId(j) === jobId(job) ? { ...j, ...previous } : j)));
       toast({
         title: "Could not move job",
         description: error?.message || "Please try again.",
@@ -201,14 +215,14 @@ export default function ProductionBoard() {
     }
   };
 
-  const onDrop = (status: string) => {
+  const onDrop = (stage: BoardStage) => {
     setDragOver(null);
     // Pre-production groups two stages; move a card there with its menu instead.
-    if (status === PRE_PRODUCTION_COLUMN) return;
+    if (stage.key === PRE_PRODUCTION_COLUMN) return;
     const id = draggedId.current;
     draggedId.current = null;
     const job = jobs.find((j) => jobId(j) === id);
-    if (job) moveJob(job, status);
+    if (job) moveJob(job, stage);
   };
 
   return (
@@ -222,6 +236,12 @@ export default function ProductionBoard() {
           }
           actions={
             <>
+              {canCustomize && (
+                <Button variant="outline" size="sm" className="gap-1.5" onClick={() => setCustomizing(true)}>
+                  <Settings2 className="h-3.5 w-3.5" />
+                  Customise stages
+                </Button>
+              )}
               <Button variant="outline" size="sm" className="gap-1.5" onClick={() => { setLoading(true); fetchJobs(); }}>
                 <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />
                 Refresh
@@ -311,33 +331,34 @@ export default function ProductionBoard() {
       <div className="min-h-0 flex-1 overflow-x-auto px-4 pb-4 md:px-6 md:pb-6">
         <div className="flex h-full min-h-[420px] gap-3">
           {columns.map((stage, i) => {
-            const items = byStage[stage.status] || [];
+            const items = byStage[stage.key] || [];
             const firstOfPhase = i === 0 || columns[i - 1].phase !== stage.phase;
             return (
               <div
-                key={stage.status}
-                ref={(el) => (columnRefs.current[stage.status] = el)}
+                key={stage.key}
+                ref={(el) => (columnRefs.current[stage.key] = el)}
                 onDragOver={(e) => {
-                  if (!canMove || stage.status === PRE_PRODUCTION_COLUMN) return;
+                  if (!canMove || stage.key === PRE_PRODUCTION_COLUMN) return;
                   e.preventDefault();
-                  setDragOver(stage.status);
+                  setDragOver(stage.key);
                 }}
-                onDragLeave={() => setDragOver((s) => (s === stage.status ? null : s))}
-                onDrop={() => onDrop(stage.status)}
+                onDragLeave={() => setDragOver((s) => (s === stage.key ? null : s))}
+                onDrop={() => onDrop(stage)}
                 className={cn(
                   "flex w-[280px] shrink-0 flex-col rounded-xl border border-t-2 bg-muted/50 transition-colors duration-200",
                   PHASE_CAP[stage.phase],
-                  dragOver === stage.status && "border-primary/50 bg-primary/5",
-                  focusStage === stage.status && "ring-2 ring-primary/30"
+                  dragOver === stage.key && "border-primary/50 bg-primary/5",
+                  focusStage === stage.key && "ring-2 ring-primary/30"
                 )}
+                style={stage.color ? { borderTopColor: stage.color } : undefined}
               >
                 <div className="px-3 pb-2 pt-3">
                   <div className={cn("mb-1 h-3.5 font-mono text-[10px] font-semibold uppercase tracking-[0.1em]", PHASES[stage.phase].className)}>
                     {firstOfPhase ? PHASES[stage.phase].label : ""}
                   </div>
                   <div className="flex items-center gap-2">
-                    <span className={cn("h-2 w-2 rounded-full", stage.dot)} />
-                    <span className="text-[13px] font-semibold">{stage.label}</span>
+                    <span className={cn("h-2 w-2 shrink-0 rounded-full", !stage.color && stage.dot)} style={{ backgroundColor: stage.color }} />
+                    <span className="truncate text-[13px] font-semibold" title={stage.label}>{stage.label}</span>
                     <span className="num ml-auto rounded-md bg-card px-1.5 py-0.5 font-mono text-xs font-medium text-muted-foreground shadow-sm">
                       {items.length}
                     </span>
@@ -349,7 +370,7 @@ export default function ProductionBoard() {
                     [0, 1].map((n) => <div key={n} className="skeleton h-24 rounded-lg" />)
                   ) : items.length === 0 ? (
                     <div className="rounded-lg border border-dashed border-border/80 px-3 py-6 text-center text-xs text-muted-foreground">
-                      {canMove && stage.status !== PRE_PRODUCTION_COLUMN ? "Drop a job here" : "No jobs"}
+                      {canMove && stage.key !== PRE_PRODUCTION_COLUMN ? "Drop a job here" : "No jobs"}
                     </div>
                   ) : (
                     items.map((job) => (
@@ -357,8 +378,12 @@ export default function ProductionBoard() {
                         key={jobId(job)}
                         job={job}
                         canMove={canMove}
+                        stages={stages}
+                        stageKey={stageKeyOf(job, stages)}
+                        next={nextStageFor(job)}
+                        statusLabel={getStage(job.status)}
                         onDragStart={() => (draggedId.current = jobId(job))}
-                        onMove={(status) => moveJob(job, status)}
+                        onMove={(target) => moveJob(job, target)}
                       />
                     ))
                   )}
@@ -372,7 +397,7 @@ export default function ProductionBoard() {
       <Dialog open={!!gateMove} onOpenChange={(o) => !o && !gateBusy && setGateMove(null)}>
         <DialogContent className="max-w-md">
           <DialogHeader>
-            <DialogTitle>Move to {gateMove ? getStage(gateMove.status).label : ""}?</DialogTitle>
+            <DialogTitle>Move to {gateMove?.stage.label}?</DialogTitle>
             <DialogDescription>{gateMove?.job?.title}</DialogDescription>
           </DialogHeader>
           {gateMove && <ProofGatePanel jobId={jobId(gateMove.job)} onChange={setGateState} />}
@@ -382,6 +407,9 @@ export default function ProductionBoard() {
           </div>
         </DialogContent>
       </Dialog>
+      {customizing && (
+        <CustomizeStagesDialog stages={stages} preProductionLabel={preProductionLabel} onSave={saveStages} onClose={() => setCustomizing(false)} />
+      )}
     </div>
   );
 }
@@ -391,14 +419,22 @@ function JobCard({
   canMove,
   onDragStart,
   onMove,
+  stages,
+  stageKey,
+  next,
+  statusLabel,
 }: {
   job: any;
   canMove: boolean;
   onDragStart: () => void;
-  onMove: (status: string) => void;
+  onMove: (target: BoardStage | null) => void;
+  stages: BoardStage[];
+  stageKey: string;
+  next: BoardStage | null;
+  /** The standard stage for the job's status, under the business's name for it. */
+  statusLabel: { label: string; dot: string };
 }) {
   const due = dueState(job.dueDate, job.status);
-  const next = nextStage(job.status);
   const pr = PRIORITY_STYLES[job.priority] || PRIORITY_STYLES.medium;
   const specs = [
     job.printSpecs?.quantity > 1 ? `${Number(job.printSpecs.quantity).toLocaleString("en-IN")} pcs` : null,
@@ -441,22 +477,22 @@ function JobCard({
                 <MoreHorizontal className="h-4 w-4" />
               </button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-52">
+            <DropdownMenuContent align="end" className="max-h-80 w-52 overflow-y-auto">
               <DropdownMenuLabel className="text-xs text-muted-foreground">Move to stage</DropdownMenuLabel>
               <DropdownMenuSeparator />
-              {STAGES.map((s) => (
+              {stages.filter((s) => !s.hidden).map((s) => (
                 <DropdownMenuItem
-                  key={s.status}
-                  disabled={s.status === job.status}
-                  onClick={() => onMove(s.status)}
+                  key={s.key}
+                  disabled={s.key === stageKey}
+                  onClick={() => onMove(s)}
                   className="gap-2 text-[13px]"
                 >
-                  <span className={cn("h-1.5 w-1.5 rounded-full", s.dot)} />
+                  <span className={cn("h-1.5 w-1.5 rounded-full", !s.color && s.dot)} style={{ backgroundColor: s.color }} />
                   {s.label}
                 </DropdownMenuItem>
               ))}
               <DropdownMenuSeparator />
-              <DropdownMenuItem onClick={() => onMove("cancelled")} className="text-[13px] text-destructive focus:text-destructive">
+              <DropdownMenuItem onClick={() => onMove(null)} className="text-[13px] text-destructive focus:text-destructive">
                 Cancel job
               </DropdownMenuItem>
             </DropdownMenuContent>
@@ -466,8 +502,8 @@ function JobCard({
 
       {PRE_PRODUCTION_STATUSES.includes(job.status) && (
         <div className="mt-1.5 inline-flex items-center gap-1 rounded border px-1.5 py-px text-[10.5px] font-medium text-phase-sales-text">
-          <span className={cn("h-1.5 w-1.5 rounded-full", getStage(job.status).dot)} />
-          {getStage(job.status).label}
+          <span className={cn("h-1.5 w-1.5 rounded-full", statusLabel.dot)} />
+          {statusLabel.label}
         </div>
       )}
 
@@ -497,7 +533,7 @@ function JobCard({
         {canMove && next && (
           <button
             type="button"
-            onClick={() => onMove(next.status)}
+            onClick={() => onMove(next)}
             className="inline-flex items-center gap-1 rounded-md border bg-card px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground transition-colors duration-200 hover:border-primary hover:text-primary"
             title={`Move to ${next.label}`}
           >

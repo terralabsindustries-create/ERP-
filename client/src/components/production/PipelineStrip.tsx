@@ -1,7 +1,8 @@
 import { Link } from "react-router-dom";
 import { Panel, PanelLink } from "@/components/common/Panel";
 import { cn } from "@/lib/utils";
-import { PHASES, STAGES, type Phase } from "@/lib/printWorkflow";
+import { PHASES, STAGES as BUILT_IN_STAGES, type Phase } from "@/lib/printWorkflow";
+import { useJobStages } from "@/hooks/useJobStages";
 
 interface PipelineStripProps {
   counts: Record<string, number>;
@@ -16,6 +17,9 @@ const STAGE_COLS: Record<number, string> = { 1: "xl:grid-cols-1", 2: "xl:grid-co
 
 /** Open jobs per stage, left to right in the order work moves through the shop. */
 export function PipelineStrip({ counts, loading }: PipelineStripProps) {
+  // The business's names for the standard steps; added board stages are counted in the step they sit on.
+  const { getStage } = useJobStages();
+  const STAGES = BUILT_IN_STAGES.map((s) => getStage(s.status));
   const total = STAGES.reduce((sum, s) => sum + (counts[s.status] || 0), 0);
 
   return (

@@ -29,6 +29,8 @@ export interface Stage {
   phase: Phase;
   /** Tailwind classes for the stage's dot / accent bar */
   dot: string;
+  /** The business's own colour, used instead of `dot` (lib/jobStages.ts). */
+  color?: string;
 }
 
 /*
