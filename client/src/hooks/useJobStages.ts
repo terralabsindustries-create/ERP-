@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/contexts/AuthContext";
 import apiClient from "@/lib/apiClient";
 import { mergeStages, type JobStageConfig } from "@/lib/jobStages";
-import { getStage as getBuiltInStage } from "@/lib/printWorkflow";
+import { crossesProofGate, getStage as getBuiltInStage } from "@/lib/printWorkflow";
 
 /** The business's board stages, so every screen calls a stage by the same name. Built-in names until loaded. */
 export function useJobStages() {
@@ -21,6 +21,10 @@ export function useJobStages() {
     [statusStages]
   );
 
+  const requireProofApproval = data?.requireProofApproval !== false;
+  /** True when this move has to show the proof check first. */
+  const needsProof = useCallback((from: string, to: string) => requireProofApproval && crossesProofGate(from, to), [requireProofApproval]);
+
   const save = async (config: JobStageConfig) => {
     queryClient.setQueryData(queryKey, await apiClient.saveJobStages(config));
   };
@@ -31,6 +35,8 @@ export function useJobStages() {
     getStage,
     preProductionLabel: data?.preProductionLabel || "",
     preProductionHidden: !!data?.preProductionHidden,
+    requireProofApproval,
+    needsProof,
     save,
   };
 }

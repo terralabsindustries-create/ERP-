@@ -20,6 +20,8 @@ export interface JobStageConfig {
   preProductionLabel: string;
   /** The grouped enquiry-and-quote column is left off the shop-floor view. */
   preProductionHidden: boolean;
+  /** Jobs need a customer-approved proof before moving past design. */
+  requireProofApproval: boolean;
 }
 
 export interface BoardStage extends Stage {

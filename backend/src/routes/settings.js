@@ -59,6 +59,7 @@ router.put('/', protect, settingsValidation, validate, async (req, res) => {
     delete updateData.jobStages;
     delete updateData.preProductionLabel;
     delete updateData.preProductionHidden;
+    delete updateData.requireProofApproval;
 
     const settings = await Settings.updateSettings(await settingsOwnerId(req.user), updateData);
 
@@ -410,7 +411,8 @@ router.put('/integrations', protect, async (req, res) => {
 const boardConfig = (settings) => ({
   stages: settings.jobStages || [],
   preProductionLabel: settings.preProductionLabel || '',
-  preProductionHidden: !!settings.preProductionHidden
+  preProductionHidden: !!settings.preProductionHidden,
+  requireProofApproval: settings.requireProofApproval !== false
 });
 
 // @route   GET /api/settings/job-stages
@@ -437,11 +439,17 @@ router.put('/job-stages', protect, async (req, res) => {
     }
     const ownerId = await settingsOwnerId(req.user);
     await Settings.getOrCreateSettings(ownerId);
-    const settings = await Settings.updateSettings(ownerId, { jobStages: stages, preProductionLabel, preProductionHidden: req.body.preProductionHidden === true });
+    const settings = await Settings.updateSettings(ownerId, {
+      jobStages: stages,
+      preProductionLabel,
+      preProductionHidden: req.body.preProductionHidden === true,
+      // Left out keeps the business's choice.
+      ...(typeof req.body.requireProofApproval === 'boolean' ? { requireProofApproval: req.body.requireProofApproval } : {})
+    });
 
     await ActivityLog.logActivity({
       action: 'Production Stages Updated',
-      description: 'Production board stages changed',
+      description: `Production board stages changed${typeof req.body.requireProofApproval === 'boolean' ? ` (proof approval ${req.body.requireProofApproval ? 'required' : 'not required'})` : ''}`,
       entityType: 'system',
       entityId: settings._id,
       entityName: 'Production Board',

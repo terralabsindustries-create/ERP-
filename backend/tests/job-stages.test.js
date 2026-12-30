@@ -68,4 +68,21 @@ describe('board stages', () => {
     await save({ stages: [] });
     expect((await move(job, { status: 'quality_check', boardStage: LAMINATION.key })).status).toBe(400);
   });
+
+  test('a business can switch proof approval off, and only for itself', async () => {
+    const job = await make.job(org.admin, cust, { status: 'design_in_progress' });
+    expect((await move(job, { status: 'design_approved' })).body.code).toBe('PROOF_APPROVAL_REQUIRED');
+
+    await save({ stages: [], requireProofApproval: false });
+    // Saving the board without the choice keeps it.
+    await save({ stages: [] });
+    expect((await load()).body.data.requireProofApproval).toBe(false);
+    expect((await move(job, { status: 'design_approved' })).status).toBe(200);
+    expect((await Job.findById(job._id)).proofExemption?.active).toBeFalsy();
+    const created = await request(app).post('/api/jobs').set(auth(org.tokens.admin)).send({ title: 'No proof', customerId: String(cust._id), status: 'ready_for_print' });
+    expect(created.status).toBe(201);
+
+    const other = await createOrg('jsp');
+    expect((await load(other.tokens.admin)).body.data.requireProofApproval).toBe(true);
+  });
 });

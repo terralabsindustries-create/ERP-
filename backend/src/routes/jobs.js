@@ -532,8 +532,8 @@ router.post('/', protect, requirePermission('Jobs: Create & Edit'), jobValidatio
     // The creator is the authenticated login, never a value from the request.
     // A new job cannot start at Proof Approved or later: that needs a proof (or a recorded exemption) first.
     {
-      const { ORDER } = require('../services/proofGate');
-      if (req.body.status && ORDER.indexOf(req.body.status) >= ORDER.indexOf('design_approved')) {
+      const { ORDER, proofRequired } = require('../services/proofGate');
+      if (req.body.status && ORDER.indexOf(req.body.status) >= ORDER.indexOf('design_approved') && await proofRequired(req.user)) {
         return res.status(409).json({ status: 'error', code: 'PROOF_APPROVAL_REQUIRED', message: 'A new job ticket cannot start at Proof Approved or later. Create it, then upload the artwork and get the proof approved.' });
       }
     }

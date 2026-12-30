@@ -31,7 +31,6 @@ import apiClient, { type JobBoard } from "@/lib/apiClient";
 import { ErrorState, StaleDataBanner } from "@/components/common/LoadState";
 import { cn } from "@/lib/utils";
 import {
-  crossesProofGate,
   dueState,
   PHASES,
   PRE_PRODUCTION_COLUMN,
@@ -68,7 +67,7 @@ export default function ProductionBoard() {
   const { toast } = useToast();
   const canMove = hasPermission("Jobs: Change Status");
   const canCustomize = hasPermission("Settings: Edit");
-  const { stages, getStage, preProductionLabel, preProductionHidden, save: saveStages } = useJobStages();
+  const { stages, getStage, preProductionLabel, preProductionHidden, requireProofApproval, needsProof, save: saveStages } = useJobStages();
   const [customizing, setCustomizing] = useState(false);
   const [stageEdit, setStageEdit] = useState<StageEdit | null>(null);
 
@@ -201,7 +200,7 @@ export default function ProductionBoard() {
     const boardStage = target?.custom ? target.key : "";
     const label = target ? target.label : "Cancelled";
     if (!canMove || (target ? stageKeyOf(job, stages) === target.key : job.status === status)) return;
-    if (target && crossesProofGate(job.status, status)) { setGateState({ ready: false }); setGateMove({ job, stage: target }); return; }
+    if (target && needsProof(job.status, status)) { setGateState({ ready: false }); setGateMove({ job, stage: target }); return; }
     const previous = { status: job.status, boardStage: job.boardStage };
     setJobs((list) => list.map((j) => (jobId(j) === jobId(job) ? { ...j, status, boardStage } : j)));
     try {
@@ -426,12 +425,12 @@ export default function ProductionBoard() {
         </DialogContent>
       </Dialog>
       {customizing && (
-        <CustomizeStagesDialog stages={stages} preProductionLabel={preProductionLabel} preProductionHidden={preProductionHidden} onSave={saveStages} onClose={() => setCustomizing(false)} />
+        <CustomizeStagesDialog stages={stages} preProductionLabel={preProductionLabel} preProductionHidden={preProductionHidden} requireProofApproval={requireProofApproval} onSave={saveStages} onClose={() => setCustomizing(false)} />
       )}
       {stageEdit && (
         <StageEditDialog
           edit={stageEdit}
-          config={{ stages: stages.map(toSetting), preProductionLabel, preProductionHidden }}
+          config={{ stages: stages.map(toSetting), preProductionLabel, preProductionHidden, requireProofApproval }}
           onSave={saveStages}
           onClose={() => setStageEdit(null)}
         />

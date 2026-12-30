@@ -254,6 +254,8 @@ const settingsSchema = new mongoose.Schema({
   }],
   preProductionLabel: { type: String, trim: true, maxlength: 40 },
   preProductionHidden: Boolean,
+  // Proof approval gate (services/proofGate.js). Unset means required.
+  requireProofApproval: Boolean,
 
   // Theme Settings
   theme: {

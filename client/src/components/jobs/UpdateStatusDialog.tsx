@@ -4,7 +4,6 @@ import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
-import { crossesProofGate } from "@/lib/printWorkflow";
 import { useJobStages } from "@/hooks/useJobStages";
 import { ProofGatePanel, type ProofGateState } from "@/components/jobs/ProofGatePanel";
 import { useToast } from "@/hooks/use-toast";
@@ -26,7 +25,7 @@ export function UpdateStatusDialog({
   onStatusUpdated
 }: UpdateStatusDialogProps) {
   const { toast } = useToast();
-  const { statusStages } = useJobStages();
+  const { statusStages, needsProof } = useJobStages();
   // Every job status, under the business's names and in its board order.
   const statusOptions = statusStages.map((stage) => ({ value: stage.status, label: stage.label }));
   const [newStatus, setNewStatus] = useState(currentStatus);
@@ -35,7 +34,7 @@ export function UpdateStatusDialog({
   // Marking the work complete can tell the customer at once (WhatsApp / email).
   const [notify, setNotify] = useState<{ whatsapp: boolean; email: boolean }>({ whatsapp: false, email: false });
   const [gate, setGate] = useState<ProofGateState>({ ready: false });
-  const gated = crossesProofGate(currentStatus, newStatus);
+  const gated = needsProof(currentStatus, newStatus);
   const completing = newStatus === "completed" && currentStatus !== "completed";
 
   console.log('🔄 UpdateStatusDialog props:', { jobId, currentStatus, open });

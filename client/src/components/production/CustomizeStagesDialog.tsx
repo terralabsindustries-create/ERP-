@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ArrowDown, ArrowUp, Eye, EyeOff, Plus, RotateCcw, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -13,6 +14,7 @@ interface Props {
   stages: BoardStage[];
   preProductionLabel: string;
   preProductionHidden: boolean;
+  requireProofApproval: boolean;
   onSave: (config: JobStageConfig) => Promise<void>;
   onClose: () => void;
 }
@@ -20,11 +22,12 @@ interface Props {
 const builtIn = (status: string) => STAGES.find((s) => s.status === status)!;
 
 /** Mount it only while open: the draft starts from the saved stages each time. */
-export function CustomizeStagesDialog({ stages, preProductionLabel, preProductionHidden, onSave, onClose }: Props) {
+export function CustomizeStagesDialog({ stages, preProductionLabel, preProductionHidden, requireProofApproval, onSave, onClose }: Props) {
   const { toast } = useToast();
   const [rows, setRows] = useState<StageSetting[]>(() => stages.map(toSetting));
   const [preLabel, setPreLabel] = useState(preProductionLabel);
   const [preHidden, setPreHidden] = useState(preProductionHidden);
+  const [requireProof, setRequireProof] = useState(requireProofApproval);
   const [saving, setSaving] = useState(false);
   const unnamed = rows.some((r) => r.key !== r.base && !r.label.trim());
 
@@ -50,7 +53,7 @@ export function CustomizeStagesDialog({ stages, preProductionLabel, preProductio
   const save = async () => {
     setSaving(true);
     try {
-      await onSave({ stages: rows.map((r) => ({ ...r, label: r.label.trim() })), preProductionLabel: preLabel.trim(), preProductionHidden: preHidden });
+      await onSave({ stages: rows.map((r) => ({ ...r, label: r.label.trim() })), preProductionLabel: preLabel.trim(), preProductionHidden: preHidden, requireProofApproval: requireProof });
       toast({ title: "Board updated" });
       onClose();
     } catch (error) {
@@ -150,6 +153,14 @@ export function CustomizeStagesDialog({ stages, preProductionLabel, preProductio
             );
           })}
         </div>
+
+        <label className="flex items-start gap-2 rounded-lg border p-2.5 text-sm">
+          <Checkbox className="mt-0.5" checked={requireProof} onCheckedChange={(v) => setRequireProof(v === true)} />
+          <span>
+            Require proof approval
+            <span className="block text-xs text-muted-foreground">A job can't move past design until the customer has approved its proof. Untick to move jobs freely.</span>
+          </span>
+        </label>
 
         <p className="text-xs text-muted-foreground">
           Standard steps can be removed from the board but not deleted; one that still holds jobs stays visible until they are moved. Jobs in a deleted stage go back to the step it counts as.

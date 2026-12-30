@@ -6,11 +6,15 @@
  * approved. Uploading a new version of the proof resets that approval
  * (models/Proof.js), so changed artwork needs approving again.
  *
+ * A business that does not approve proofs can switch the whole gate off
+ * (Production Board → Customise stages).
+ *
  * A job that genuinely needs no proof (reprint of approved artwork, plain
  * stationery) can be exempted by a login with "Jobs: Proof Exemption", with a
  * mandatory reason, recorded on the job and in the audit log.
  */
 const Proof = require('../models/Proof');
+const { businessSettings } = require('../utils/businessSettings');
 const { userCan } = require('../middleware/requirePermission');
 
 // Order of the job stages; the gate is the entry to design_approved.
@@ -21,6 +25,9 @@ const stageIndex = (s) => ORDER.indexOf(s);
 class ProofGateError extends Error {
   constructor(status, code, message, extra) { super(message); this.status = status; this.code = code; this.extra = extra; }
 }
+
+/** False when the business has switched proof approval off. */
+const proofRequired = async (user) => (await businessSettings(user)).requireProofApproval !== false;
 
 const needsGate = (from, to) => stageIndex(to) >= GATE && stageIndex(from) < GATE;
 
@@ -44,7 +51,7 @@ async function proofSummary(jobId, scope = {}) {
 }
 
 async function assertProofGate({ job, to, user, scope = {}, exemption }) {
-  if (!needsGate(job.status, to)) return { exempted: false };
+  if (!needsGate(job.status, to) || !(await proofRequired(user))) return { exempted: false };
   if (job.proofExemption?.active) return { exempted: true, existing: true };
   const proof = await proofSummary(job._id, scope);
   if (proof.approved) return { exempted: false };
@@ -58,4 +65,4 @@ async function assertProofGate({ job, to, user, scope = {}, exemption }) {
   throw new ProofGateError(409, 'PROOF_APPROVAL_REQUIRED', `${proof.reason} A job cannot move to approved without a customer-approved proof.`, { proofStatus: proof.status, proofId: proof.proofId, proofNumber: proof.proofNumber });
 }
 
-module.exports = { proofSummary, assertProofGate, ProofGateError, needsGate, ORDER };
+module.exports = { proofSummary, proofRequired, assertProofGate, ProofGateError, needsGate, ORDER };
