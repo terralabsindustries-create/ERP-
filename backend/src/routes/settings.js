@@ -58,6 +58,7 @@ router.put('/', protect, settingsValidation, validate, async (req, res) => {
     // The board has its own checked route below.
     delete updateData.jobStages;
     delete updateData.preProductionLabel;
+    delete updateData.preProductionHidden;
 
     const settings = await Settings.updateSettings(await settingsOwnerId(req.user), updateData);
 
@@ -408,7 +409,8 @@ router.put('/integrations', protect, async (req, res) => {
 
 const boardConfig = (settings) => ({
   stages: settings.jobStages || [],
-  preProductionLabel: settings.preProductionLabel || ''
+  preProductionLabel: settings.preProductionLabel || '',
+  preProductionHidden: !!settings.preProductionHidden
 });
 
 // @route   GET /api/settings/job-stages
@@ -435,7 +437,7 @@ router.put('/job-stages', protect, async (req, res) => {
     }
     const ownerId = await settingsOwnerId(req.user);
     await Settings.getOrCreateSettings(ownerId);
-    const settings = await Settings.updateSettings(ownerId, { jobStages: stages, preProductionLabel });
+    const settings = await Settings.updateSettings(ownerId, { jobStages: stages, preProductionLabel, preProductionHidden: req.body.preProductionHidden === true });
 
     await ActivityLog.logActivity({
       action: 'Production Stages Updated',

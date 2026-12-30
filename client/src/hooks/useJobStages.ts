@@ -25,5 +25,12 @@ export function useJobStages() {
     queryClient.setQueryData(queryKey, await apiClient.saveJobStages(config));
   };
 
-  return { stages, statusStages, getStage, preProductionLabel: data?.preProductionLabel || "", save };
+  return {
+    stages,
+    statusStages,
+    getStage,
+    preProductionLabel: data?.preProductionLabel || "",
+    preProductionHidden: !!data?.preProductionHidden,
+    save,
+  };
 }

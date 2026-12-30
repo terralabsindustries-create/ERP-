@@ -23,10 +23,11 @@ const move = (job, body) => request(app).post(`/api/jobs/${job._id}/update-statu
 
 describe('board stages', () => {
   test('saved names are shared with everyone in the business and nobody else', async () => {
-    const res = await save({ stages: [{ key: 'inquiry', label: 'Lead' }, LAMINATION], preProductionLabel: 'Leads' });
+    const res = await save({ stages: [{ key: 'inquiry', label: 'Lead' }, LAMINATION], preProductionLabel: 'Leads', preProductionHidden: true });
     expect(res.status).toBe(200);
     const seen = await load(org.tokens.staff1);
     expect(seen.body.data.preProductionLabel).toBe('Leads');
+    expect(seen.body.data.preProductionHidden).toBe(true);
     expect(seen.body.data.stages.map((s) => s.label)).toEqual(['Lead', 'Lamination']);
     const other = await createOrg('jso');
     expect((await load(other.tokens.admin)).body.data.stages).toEqual([]);

@@ -40,7 +40,8 @@ import {
   SHOP_FLOOR_STATUSES,
   type Phase,
 } from "@/lib/printWorkflow";
-import { preProductionStage, stageKeyOf, type BoardStage } from "@/lib/jobStages";
+import { preProductionStage, stageKeyOf, toSetting, type BoardStage } from "@/lib/jobStages";
+import { StageActions, StageEditDialog, type StageEdit } from "@/components/production/StageActions";
 import { useJobStages } from "@/hooks/useJobStages";
 import { CustomizeStagesDialog } from "@/components/production/CustomizeStagesDialog";
 
@@ -67,8 +68,9 @@ export default function ProductionBoard() {
   const { toast } = useToast();
   const canMove = hasPermission("Jobs: Change Status");
   const canCustomize = hasPermission("Settings: Edit");
-  const { stages, getStage, preProductionLabel, save: saveStages } = useJobStages();
+  const { stages, getStage, preProductionLabel, preProductionHidden, save: saveStages } = useJobStages();
   const [customizing, setCustomizing] = useState(false);
+  const [stageEdit, setStageEdit] = useState<StageEdit | null>(null);
 
   const [jobs, setJobs] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -151,17 +153,18 @@ export default function ProductionBoard() {
     // Delivered work piles up forever; the board only needs the latest.
     map.delivered = map.delivered.slice(0, 15);
     // Enquiries and quotes stay visible on the shop-floor view in one column.
-    map[PRE_PRODUCTION_COLUMN] = stages.filter((s) => PRE_PRODUCTION_STATUSES.includes(s.status)).flatMap((s) => map[s.key]);
+    map[PRE_PRODUCTION_COLUMN] = stages.filter((s) => !s.custom && PRE_PRODUCTION_STATUSES.includes(s.status)).flatMap((s) => map[s.key]);
     return map;
   }, [filtered, stages]);
 
   // A stage removed from the board stays while it still holds jobs, so none disappear.
   const columns: BoardStage[] = useMemo(() => {
     const shown = stages.filter((s) => !s.hidden || byStage[s.key].length > 0);
-    return view === "floor"
-      ? [preProductionStage(preProductionLabel), ...shown.filter((s) => SHOP_FLOOR_STATUSES.includes(s.status))]
-      : shown;
-  }, [view, stages, byStage, preProductionLabel]);
+    if (view !== "floor") return shown;
+    // Added enquiry-stage columns stand on their own; the two standard ones are grouped.
+    const floor = shown.filter((s) => SHOP_FLOOR_STATUSES.includes(s.status) || (s.custom && PRE_PRODUCTION_STATUSES.includes(s.status)));
+    return preProductionHidden ? floor : [preProductionStage(preProductionLabel), ...floor];
+  }, [view, stages, byStage, preProductionLabel, preProductionHidden]);
 
   /** The stage after the job's own, in the board's order. */
   const nextStageFor = (job: any): BoardStage | null => {
@@ -362,6 +365,12 @@ export default function ProductionBoard() {
                     <span className="num ml-auto rounded-md bg-card px-1.5 py-0.5 font-mono text-xs font-medium text-muted-foreground shadow-sm">
                       {items.length}
                     </span>
+                    {canCustomize && (
+                      <StageActions
+                        stage={stage}
+                        onEdit={(action) => setStageEdit({ action, stage, jobCount: items.length })}
+                      />
+                    )}
                   </div>
                 </div>
 
@@ -391,6 +400,15 @@ export default function ProductionBoard() {
               </div>
             );
           })}
+          {canCustomize && (
+            <button
+              type="button"
+              onClick={() => setStageEdit({ action: "add" })}
+              className="flex w-[200px] shrink-0 items-center justify-center gap-1.5 rounded-xl border border-dashed text-[13px] font-medium text-muted-foreground transition-colors duration-200 hover:border-primary hover:text-primary"
+            >
+              <Plus className="h-4 w-4" /> Add stage
+            </button>
+          )}
         </div>
       </div>
       )}
@@ -408,7 +426,15 @@ export default function ProductionBoard() {
         </DialogContent>
       </Dialog>
       {customizing && (
-        <CustomizeStagesDialog stages={stages} preProductionLabel={preProductionLabel} onSave={saveStages} onClose={() => setCustomizing(false)} />
+        <CustomizeStagesDialog stages={stages} preProductionLabel={preProductionLabel} preProductionHidden={preProductionHidden} onSave={saveStages} onClose={() => setCustomizing(false)} />
+      )}
+      {stageEdit && (
+        <StageEditDialog
+          edit={stageEdit}
+          config={{ stages: stages.map(toSetting), preProductionLabel, preProductionHidden }}
+          onSave={saveStages}
+          onClose={() => setStageEdit(null)}
+        />
       )}
     </div>
   );

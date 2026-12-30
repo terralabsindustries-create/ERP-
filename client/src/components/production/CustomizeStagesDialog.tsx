@@ -5,32 +5,26 @@ import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
-import { mergeStages, type BoardStage, type JobStageConfig, type StageSetting } from "@/lib/jobStages";
+import { MAX_STAGES, mergeStages, newStage, toSetting, type BoardStage, type JobStageConfig, type StageSetting } from "@/lib/jobStages";
 import { PRE_PRODUCTION_STAGE, STAGES } from "@/lib/printWorkflow";
 import { cn } from "@/lib/utils";
 
 interface Props {
   stages: BoardStage[];
   preProductionLabel: string;
+  preProductionHidden: boolean;
   onSave: (config: JobStageConfig) => Promise<void>;
   onClose: () => void;
 }
 
-const MAX_STAGES = 30;
 const builtIn = (status: string) => STAGES.find((s) => s.status === status)!;
-const toSetting = (s: BoardStage): StageSetting => ({
-  key: s.key,
-  base: s.status,
-  label: !s.custom && s.label === builtIn(s.status).label ? "" : s.label,
-  color: s.color || "",
-  hidden: s.hidden,
-});
 
 /** Mount it only while open: the draft starts from the saved stages each time. */
-export function CustomizeStagesDialog({ stages, preProductionLabel, onSave, onClose }: Props) {
+export function CustomizeStagesDialog({ stages, preProductionLabel, preProductionHidden, onSave, onClose }: Props) {
   const { toast } = useToast();
   const [rows, setRows] = useState<StageSetting[]>(() => stages.map(toSetting));
   const [preLabel, setPreLabel] = useState(preProductionLabel);
+  const [preHidden, setPreHidden] = useState(preProductionHidden);
   const [saving, setSaving] = useState(false);
   const unnamed = rows.some((r) => r.key !== r.base && !r.label.trim());
 
@@ -51,15 +45,12 @@ export function CustomizeStagesDialog({ stages, preProductionLabel, onSave, onCl
     return [...rest.slice(0, at + 1), row, ...rest.slice(at + 1)];
   };
 
-  const add = () =>
-    setRows((list) =>
-      place(list, { key: `c_${Math.random().toString(36).slice(2, 10).padEnd(8, "0")}`, base: "quality_check", label: "New stage", color: "", hidden: false })
-    );
+  const add = () => setRows((list) => place(list, newStage("quality_check", "New stage")));
 
   const save = async () => {
     setSaving(true);
     try {
-      await onSave({ stages: rows.map((r) => ({ ...r, label: r.label.trim() })), preProductionLabel: preLabel.trim() });
+      await onSave({ stages: rows.map((r) => ({ ...r, label: r.label.trim() })), preProductionLabel: preLabel.trim(), preProductionHidden: preHidden });
       toast({ title: "Board updated" });
       onClose();
     } catch (error) {
@@ -82,6 +73,9 @@ export function CustomizeStagesDialog({ stages, preProductionLabel, onSave, onCl
           <label className="flex items-center gap-2 pb-2 text-xs text-muted-foreground">
             <span className="w-48 shrink-0">Enquiry and quote column (shop floor)</span>
             <Input className="h-8" maxLength={40} value={preLabel} placeholder={PRE_PRODUCTION_STAGE.label} onChange={(e) => setPreLabel(e.target.value)} />
+            <Button type="button" variant="ghost" size="icon" className="h-8 w-8 shrink-0" onClick={() => setPreHidden((v) => !v)} aria-label={preHidden ? "Show the enquiry and quote column" : "Hide the enquiry and quote column"} title={preHidden ? "Show on board" : "Remove from board"}>
+              {preHidden ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+            </Button>
           </label>
 
           {rows.map((row, i) => {
@@ -165,7 +159,7 @@ export function CustomizeStagesDialog({ stages, preProductionLabel, onSave, onCl
           <Button type="button" variant="outline" size="sm" className="gap-1.5" onClick={add} disabled={rows.length >= MAX_STAGES}>
             <Plus className="h-4 w-4" /> Add stage
           </Button>
-          <Button type="button" variant="ghost" size="sm" className="gap-1.5" onClick={() => { setRows(mergeStages().map(toSetting)); setPreLabel(""); }}>
+          <Button type="button" variant="ghost" size="sm" className="gap-1.5" onClick={() => { setRows(mergeStages().map(toSetting)); setPreLabel(""); setPreHidden(false); }}>
             <RotateCcw className="h-3.5 w-3.5" /> Restore standard board
           </Button>
           <span className="flex-1" />

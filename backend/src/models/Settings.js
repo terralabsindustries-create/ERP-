@@ -253,6 +253,7 @@ const settingsSchema = new mongoose.Schema({
     hidden: Boolean
   }],
   preProductionLabel: { type: String, trim: true, maxlength: 40 },
+  preProductionHidden: Boolean,
 
   // Theme Settings
   theme: {

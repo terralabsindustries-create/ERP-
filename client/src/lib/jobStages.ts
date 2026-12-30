@@ -18,6 +18,8 @@ export interface StageSetting {
 export interface JobStageConfig {
   stages: StageSetting[];
   preProductionLabel: string;
+  /** The grouped enquiry-and-quote column is left off the shop-floor view. */
+  preProductionHidden: boolean;
 }
 
 export interface BoardStage extends Stage {
@@ -68,3 +70,22 @@ export const stageKeyOf = (job: { status: string; boardStage?: string }, stages:
   stages.some((s) => s.custom && s.key === job.boardStage && s.status === (job.status as JobStatus))
     ? (job.boardStage as string)
     : job.status;
+
+export const MAX_STAGES = 30;
+
+/** A board stage as it is saved: built-in names are stored only when changed. */
+export const toSetting = (s: BoardStage): StageSetting => ({
+  key: s.key,
+  base: s.status,
+  label: !s.custom && s.label === BUILT_IN.get(s.status)?.label ? "" : s.label,
+  color: s.color || "",
+  hidden: s.hidden,
+});
+
+export const newStage = (base: string, label: string): StageSetting => ({
+  key: `c_${Math.random().toString(36).slice(2, 10).padEnd(8, "0")}`,
+  base,
+  label,
+  color: "",
+  hidden: false,
+});
